@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Single-file PySide6 desktop app (`app.py`) — a mouse-click macro with three modes (countdown delay, scheduled timestamp for timed tasks/registration, repeat-interval clicker). Korean UI. **Windows + macOS** — OS-specific code is gated on the `IS_WINDOWS` / `IS_MACOS` module constants: sleep prevention (`SetThreadExecutionState` vs a `caffeinate -dims` child process), log dir (`%LOCALAPPDATA%\SsakSsakMacro` vs `~/Library/Logs/SsakSsakMacro`), and fallback fonts (`FALLBACK_SANS`/`MONO_FAMILY`: Malgun Gothic/Consolas vs Apple SD Gothic Neo/Menlo). Gate any new OS-specific code the same way.
 
-Branding: this is a **싹싹김치 (SsakSsak Kimchi)** family app — never use "Offcut"/"오프컷" in identifiers, paths, UI strings, or comments. App name `SsakSsakMacro`, bundle id `com.ssakkimchi.macro`.
+Branding: this is a **싹싹김치 (SsakSsak Kimchi)** family app — keep app identifiers, paths, and titles under `SsakSsakMacro` / `com.ssakkimchi.macro`. The only external recommendation element is the restrained neutral "추천 도구" OFFCUT inline banner, strictly validated by `is_safe_offcut_url` (HTTPS `offcut.dev` / `www.offcut.dev` only, no ownership claims).
 
 macOS caveats: pynput needs Accessibility + Input Monitoring permissions (the app logs a startup warning about this); F8–F10 need Fn or the "standard function keys" setting; rebuilding the .app can reset TCC permissions, so `build_mac.sh` ad-hoc codesigns. `.sh` files must stay LF — enforced by `.gitattributes`.
 
@@ -27,16 +27,24 @@ python app.py
 
 Both build scripts invoke PyInstaller with `--onefile --windowed` and bundle `fonts/` via `--add-data` (separator is `;` on Windows, `:` on macOS). `SsakSsakMacro.spec` exists but the build scripts regenerate the spec on every run (they don't invoke the existing .spec). The old browser-prototype files live in `legacy_unused/` and are never read by the app.
 
-There are no tests and no linter config. Dependencies (`requirements.txt`) are just `PySide6` and `pynput`.
+Tests live in `tests/` (`pytest`, headless via `QT_QPA_PLATFORM=offscreen`):
+
+```powershell
+$env:PYTHONDONTWRITEBYTECODE = "1"
+$env:QT_QPA_PLATFORM = "offscreen"
+pytest -o cache_dir=$env:TEMP/pytest_macro
+```
+
+Runtime dependencies (`requirements.txt`) are `PySide6` and `pynput` (pinned build/test deps in `requirements-build.txt`).
 
 ## Architecture
 
 Everything lives in `app.py`. Key structural pieces:
 
-- **`MacroWindow(QMainWindow)`** — the only window. Builds UI inline in `_build_ui()` (no separate .ui files / no Designer). Heavy inline QSS dark theme in `_setup_style()`.
-- **`SignalBridge(QObject)`** — the thread-safety contract. Worker threads NEVER touch Qt widgets directly; they emit signals on `self.bridge` (log_signal, status_signal, countdown_tick, click_done_signal, etc.) that are connected to slots on the main GUI thread in `_connect_signals()`. **Any new worker-thread code must follow this pattern** — calling widget methods from a worker thread will crash.
-- **Worker threads** — `_worker_countdown`, `_worker_scheduled`, `_worker_interval` each run on a `threading.Thread(daemon=True)`. They share a single `threading.Event` (`self.macro_stop`) for cancellation; they check `self.macro_stop.is_set()` inside their sleep loops. Only one worker runs at a time — `_on_start` calls `_on_stop` first if a thread is alive.
-- **Global hotkeys** — `pynput.keyboard.Listener` runs on its own daemon thread (`_start_hotkey_listener`). F8 emits `coord_locked_signal`; F9/F10 use `QTimer.singleShot(0, ...)` to marshal back to the GUI thread before calling `_on_start`/`_on_stop`.
+- **`MacroWindow(QMainWindow)`** — the only window. Builds UI inline in `_build_ui()` (no separate .ui files / no Designer). Inline QSS light theme (SsakSsak design system) in `_setup_style()`. The panic stop bar and hotkey failure warning banner are pinned above the scroll area so they stay visible regardless of scroll position.
+- **`SignalBridge(QObject)`** — the thread-safety contract. Worker threads and pynput threads NEVER touch Qt widgets directly; they emit signals on `self.bridge` (`log_signal`, `status_signal`, `countdown_tick`, `click_done_signal`, `hotkey_start_signal`, `hotkey_stop_signal`, etc.) connected to slots on the main GUI thread in `_connect_signals()`. **Any new worker-thread code must follow this pattern** — calling widget methods from a worker thread will crash.
+- **Worker threads** — `_worker_countdown`, `_worker_scheduled`, `_worker_interval` each run on a `threading.Thread(daemon=True)`. They share a single `threading.Event` (`self.macro_stop`) for cancellation and receive a monotonic `run_id` so finished/sleep-release signals never race against exiting threads or stale runs. Only one worker runs at a time — `_on_start` stops and joins the previous thread (refusing a new start if join times out).
+- **Global hotkeys & failsafes** — `pynput.keyboard.Listener` runs on its own daemon thread (`_start_hotkey_listener`) with `_handle_hotkey_press`. **Never use `QTimer.singleShot` from the pynput thread** (it has no Qt event loop). F8 emits `coord_locked_signal`; F9 emits `hotkey_start_signal` (`Qt.QueuedConnection`); F10 immediately sets `self.macro_stop.set()` and emits `hotkey_stop_signal` (`Qt.QueuedConnection`). Listener health (`is_alive()`, `IS_TRUSTED`) is monitored and failures show the sticky hotkey warning banner + panic bar guidance. Corner failsafe (`is_cursor_in_failsafe_corner`) uses `get_monitor_geometries()` (Win32 `EnumDisplayMonitors`/`GetMonitorInfoW` physical pixels on Windows to match `pynput`/`GetCursorPos` across mixed DPI & negative monitors; `QScreen.geometry()` Quartz points on macOS). Fixed-coordinate interval mode also checks `is_cursor_moved_away` (`CURSOR_MOVE_FAILSAFE_PX = 25`) before moving the cursor back so short intervals cannot trap the cursor.
 - **Sleep prevention** — `prevent_sleep()` is called when a macro starts and `_release_sleep()` is called in every worker's `finally` block AND in `_on_stop` AND in `closeEvent`. The `_sleep_prevented` flag guards against double-release. If you add a new worker, replicate this pattern or scheduled macros may silently die when the OS sleeps.
 - **Scheduled-time precision** — `_worker_scheduled` uses coarse `time.sleep` until ~50ms before the target, then a tight busy-loop. Don't replace the busy-loop with `time.sleep` if you care about the sub-50ms precision the ticketing use case needs.
 - **File logging** — `setup_logging()` writes a rotating `macro_log.txt` into the per-user app-data dir returned by `_log_dir()` (`%LOCALAPPDATA%\SsakSsakMacro` on Windows, `~/Library/Logs/SsakSsakMacro` on macOS), falling back next to `sys.argv[0]`. The on-screen log box is separate (`_append_log`).

@@ -97,6 +97,8 @@ MAX_RUNTIME_SECONDS = 60 * 60        # 최대 실행 시간 (1시간)
 MAX_TOTAL_CLICKS = 1_000_000         # 최대 총 클릭 횟수
 # 마우스 커서를 화면 네 모서리 안쪽(px 이내)으로 밀면 즉시 비상 정지한다.
 CORNER_FAILSAFE_MARGIN_PX = 2
+# 고정 좌표 반복 클릭 중 커서가 직전 고정 좌표에서 이 거리(px) 이상 벗어나면 즉시 비상 정지한다.
+CURSOR_MOVE_FAILSAFE_PX = 25
 
 UPDATE_REASON_LABELS = {
     "unsigned_current": "현재 실행 파일 미서명",
@@ -172,6 +174,96 @@ def is_cursor_in_failsafe_corner(
     if abs(ix - cx) <= m + 1 and abs(iy - cy) <= m + 1:
         return _in_screen_corner(cx, cy)
     return False
+
+
+def is_cursor_moved_away(
+    cur_x: int,
+    cur_y: int,
+    anchor_x: int,
+    anchor_y: int,
+    threshold_px: int = CURSOR_MOVE_FAILSAFE_PX,
+) -> bool:
+    """현재 커서가 직전 고정 클릭 좌표에서 threshold_px 이상 벗어났는지 판정한다."""
+    dx = int(cur_x) - int(anchor_x)
+    dy = int(cur_y) - int(anchor_y)
+    t = max(1, int(threshold_px))
+    return (dx * dx + dy * dy) >= (t * t)
+
+
+def _get_windows_monitor_geometries() -> list[tuple[int, int, int, int]]:
+    """Windows EnumDisplayMonitors/GetMonitorInfoW로 pynput(GetCursorPos)과 동일한 물리 픽셀 모니터 좌표를 조회한다."""
+    if not IS_WINDOWS:
+        return []
+    try:
+        from ctypes import wintypes
+
+        class _RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", wintypes.LONG),
+                ("top", wintypes.LONG),
+                ("right", wintypes.LONG),
+                ("bottom", wintypes.LONG),
+            ]
+
+        class _MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", _RECT),
+                ("rcWork", _RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        user32 = ctypes.windll.user32
+        monitor_enum_proc = ctypes.WINFUNCTYPE(
+            wintypes.BOOL,
+            wintypes.HMONITOR,
+            wintypes.HDC,
+            ctypes.POINTER(_RECT),
+            wintypes.LPARAM,
+        )
+        rects: list[tuple[int, int, int, int]] = []
+
+        def _cb(hmon, _hdc, _lprect, _lparam):
+            mi = _MONITORINFO()
+            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                r = mi.rcMonitor
+                w = int(r.right) - int(r.left)
+                h = int(r.bottom) - int(r.top)
+                if w > 0 and h > 0:
+                    rects.append((int(r.left), int(r.top), w, h))
+            return True
+
+        user32.EnumDisplayMonitors(0, 0, monitor_enum_proc(_cb), 0)
+        return rects
+    except Exception as e:
+        logging.warning(f"Windows 모니터 물리 좌표 조회 실패: {e}")
+        return []
+
+
+def get_monitor_geometries() -> list[tuple[int, int, int, int]]:
+    """마우스 컨트롤러(pynput)와 동일한 좌표계의 모니터 영역 리스트 (x, y, w, h)를 반환한다.
+
+    - Windows: GetCursorPos/SetCursorPos와 동일하게 Win32 EnumDisplayMonitors 물리 픽셀 좌표를 사용한다.
+      (100%/125%/150%/200% 혼합 배율 및 좌측 음수 좌표 모니터에서 Qt 논리 좌표 불일치를 방지한다.)
+    - macOS: pynput(CoreGraphics)과 동일한 Quartz 논리 포인트 좌표인 QScreen.geometry()를 사용한다.
+    - 기타 OS / Win32 폴백: Qt QScreen.geometry()를 반환한다.
+    """
+    if IS_WINDOWS:
+        win_rects = _get_windows_monitor_geometries()
+        if win_rects:
+            return win_rects
+
+    screens = QGuiApplication.screens()
+    if not screens:
+        return [(0, 0, 1920, 1080)]
+    rects: list[tuple[int, int, int, int]] = []
+    for s in screens:
+        g = s.geometry()
+        w, h = int(g.width()), int(g.height())
+        if w > 0 and h > 0:
+            rects.append((int(g.x()), int(g.y()), w, h))
+    return rects or [(0, 0, 1920, 1080)]
 
 
 # ─── Sleep Prevention (Windows: SetThreadExecutionState / macOS: caffeinate) ───
@@ -270,11 +362,14 @@ class SignalBridge(QObject):
     click_done_signal = Signal(str)        # info
     interval_count_signal = Signal(int, int)  # done, max
     reset_ring_signal = Signal()           # ask GUI thread to clear the ring
-    release_sleep_signal = Signal()        # ask GUI thread to release sleep prevention
+    release_sleep_signal = Signal(object)  # run_id (or None) -> release sleep prevention on GUI thread
     update_signal = Signal(dict)           # ssak_update 결과 → GUI 스레드로 marshal
     failsafe_triggered_signal = Signal(int, int)  # corner failsafe (x, y)
-    worker_finished_signal = Signal()      # worker 종료 알림 (GUI 실행 상태 복원)
+    move_failsafe_triggered_signal = Signal(int, int, int, int)  # (cur_x, cur_y, anchor_x, anchor_y)
+    worker_finished_signal = Signal(object)  # run_id (or None) -> restore GUI running state
     feedback_signal = Signal(str, str, str)  # level, title, body
+    hotkey_start_signal = Signal()         # F9 from pynput thread -> GUI thread (QueuedConnection)
+    hotkey_stop_signal = Signal()          # F10 from pynput thread -> GUI thread (QueuedConnection)
 
 
 # ─── Pill Toggle (keeps the QCheckBox API: isChecked / setChecked / toggled) ───
@@ -401,7 +496,14 @@ class MacroWindow(QMainWindow):
         self._manual_update_check_requested = False
         self._last_update_info = {}
         self._current_manual_url = ""
+        self._run_seq = 0
+        self._hotkeys_enabled = bool(enable_hotkeys)
+        self._hotkey_available = False
+        self._hotkey_failure_reported = False
+        self._hotkey_error_detail = ""
+        self._start_timers = bool(start_timers)
         self.hotkey_listener = None
+        self.hotkey_health_timer = None
 
         self._setup_style()
         self._build_ui()
@@ -441,6 +543,11 @@ class MacroWindow(QMainWindow):
             QFrame#feedbackBanner {{
                 background: {INFO_SOFT};
                 border: 1px solid #93c5fd;
+                border-radius: 14px;
+            }}
+            QFrame#hotkeyBanner {{
+                background: {WARNING_SOFT};
+                border: 1px solid #f59e0b;
                 border-radius: 14px;
             }}
             QFrame#panicBar {{
@@ -678,11 +785,81 @@ class MacroWindow(QMainWindow):
 
     # ─── Build UI ───
     def _build_ui(self):
+        root = QWidget()
+        root.setObjectName("rootContainer")
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        self.setCentralWidget(root)
+
+        # ===== Sticky top area (always visible regardless of scroll position) =====
+        self.sticky_bar_wrap = QWidget()
+        sticky_lay = QVBoxLayout(self.sticky_bar_wrap)
+        sticky_lay.setContentsMargins(18, 12, 18, 0)
+        sticky_lay.setSpacing(8)
+
+        # ===== Panic Stop Bar (pinned outside scroll area while macro is running) =====
+        self.panic_bar = QFrame()
+        self.panic_bar.setObjectName("panicBar")
+        pb = QHBoxLayout(self.panic_bar)
+        pb.setContentsMargins(14, 10, 14, 10)
+        pb.setSpacing(12)
+        self.panic_desc_lbl = QLabel(
+            "매크로 실행 중 — F10 키, 화면 모서리로 커서 이동, 또는 오른쪽 버튼으로 즉시 멈출 수 있어요."
+        )
+        self.panic_desc_lbl.setObjectName("bannerBody")
+        self.panic_desc_lbl.setTextFormat(Qt.PlainText)
+        self.panic_desc_lbl.setWordWrap(True)
+        pb.addWidget(self.panic_desc_lbl, 1)
+
+        self.panic_stop_btn = QPushButton("비상 정지")
+        self.panic_stop_btn.setObjectName("panicStopBtn")
+        self.panic_stop_btn.setCursor(Qt.PointingHandCursor)
+        pb.addWidget(self.panic_stop_btn)
+        self.panic_bar.hide()
+        sticky_lay.addWidget(self.panic_bar)
+
+        # ===== Hotkey Failure Warning Banner (pinned outside scroll area when listener fails) =====
+        self.hotkey_banner = QFrame()
+        self.hotkey_banner.setObjectName("hotkeyBanner")
+        hb = QVBoxLayout(self.hotkey_banner)
+        hb.setContentsMargins(14, 10, 14, 10)
+        hb.setSpacing(6)
+
+        hb_row = QHBoxLayout()
+        hb_row.setContentsMargins(0, 0, 0, 0)
+        hb_row.setSpacing(8)
+        self.hotkey_title_lbl = QLabel("전역 단축키(F8~F10)를 사용할 수 없어요")
+        self.hotkey_title_lbl.setObjectName("bannerTitle")
+        self.hotkey_title_lbl.setTextFormat(Qt.PlainText)
+        hb_row.addWidget(self.hotkey_title_lbl)
+        hb_row.addStretch()
+        self.hotkey_retry_btn = QPushButton("다시 연결")
+        self.hotkey_retry_btn.setObjectName("bannerSecondaryBtn")
+        self.hotkey_retry_btn.setCursor(Qt.PointingHandCursor)
+        hb_row.addWidget(self.hotkey_retry_btn)
+        self.hotkey_close_btn = QPushButton("닫기")
+        self.hotkey_close_btn.setObjectName("clearBtn")
+        self.hotkey_close_btn.setCursor(Qt.PointingHandCursor)
+        hb_row.addWidget(self.hotkey_close_btn)
+        hb.addLayout(hb_row)
+
+        self.hotkey_body_lbl = QLabel()
+        self.hotkey_body_lbl.setObjectName("bannerBody")
+        self.hotkey_body_lbl.setTextFormat(Qt.PlainText)
+        self.hotkey_body_lbl.setWordWrap(True)
+        hb.addWidget(self.hotkey_body_lbl)
+        self.hotkey_banner.hide()
+        sticky_lay.addWidget(self.hotkey_banner)
+
+        self.sticky_bar_wrap.hide()
+        root_layout.addWidget(self.sticky_bar_wrap)
+
         scroll = QScrollArea()
         scroll.setObjectName("scroll")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setCentralWidget(scroll)
+        root_layout.addWidget(scroll, 1)
 
         page = QWidget()
         page.setObjectName("page")
@@ -788,27 +965,6 @@ class MacroWindow(QMainWindow):
         self.update_banner.hide()
         layout.addWidget(self.update_banner)
 
-        # ===== Panic Stop Bar (visible while macro is running) =====
-        self.panic_bar = QFrame()
-        self.panic_bar.setObjectName("panicBar")
-        pb = QHBoxLayout(self.panic_bar)
-        pb.setContentsMargins(14, 10, 14, 10)
-        pb.setSpacing(12)
-        self.panic_desc_lbl = QLabel(
-            "매크로 실행 중 — F10 키, 화면 모서리로 커서 이동, 또는 오른쪽 버튼으로 즉시 멈출 수 있어요."
-        )
-        self.panic_desc_lbl.setObjectName("bannerBody")
-        self.panic_desc_lbl.setTextFormat(Qt.PlainText)
-        self.panic_desc_lbl.setWordWrap(True)
-        pb.addWidget(self.panic_desc_lbl, 1)
-
-        self.panic_stop_btn = QPushButton("비상 정지")
-        self.panic_stop_btn.setObjectName("panicStopBtn")
-        self.panic_stop_btn.setCursor(Qt.PointingHandCursor)
-        pb.addWidget(self.panic_stop_btn)
-        self.panic_bar.hide()
-        layout.addWidget(self.panic_bar)
-
         # ===== Inline Feedback Banner (validation error / completion / failsafe) =====
         self.feedback_banner = QFrame()
         self.feedback_banner.setObjectName("feedbackBanner")
@@ -875,6 +1031,13 @@ class MacroWindow(QMainWindow):
         self.corner_failsafe_cb.setChecked(True)
         self.corner_failsafe_cb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         cc.addWidget(self.corner_failsafe_cb)
+
+        self.stop_on_move_cb = ToggleSwitch(
+            f"고정 좌표 반복 중 커서 이동 시 즉시 중지 ({CURSOR_MOVE_FAILSAFE_PX}px 이상 이동 시)"
+        )
+        self.stop_on_move_cb.setChecked(True)
+        self.stop_on_move_cb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        cc.addWidget(self.stop_on_move_cb)
         layout.addWidget(coord_card)
 
         # ===== Mode card =====
@@ -892,7 +1055,7 @@ class MacroWindow(QMainWindow):
 
         right_col = QVBoxLayout()
         right_col.setSpacing(12)
-        lbl_delay = QLabel("딜레이 시간"); lbl_delay.setObjectName("fieldLabel")
+        lbl_delay = QLabel("딜레이 시간"); lbl_delay.setObjectName("fieldLabel"); lbl_delay.setTextFormat(Qt.PlainText)
         right_col.addWidget(lbl_delay)
         delay_row = QHBoxLayout(); delay_row.setSpacing(10)
         self.delay_h = QSpinBox(); self.delay_h.setRange(0, 99); self.delay_h.setSuffix(" 시간")
@@ -949,7 +1112,7 @@ class MacroWindow(QMainWindow):
         t3.addWidget(desc3)
 
         intv_row = QHBoxLayout(); intv_row.setSpacing(12)
-        lbl_intv = QLabel("클릭 간격"); lbl_intv.setObjectName("fieldLabel")
+        lbl_intv = QLabel("클릭 간격"); lbl_intv.setObjectName("fieldLabel"); lbl_intv.setTextFormat(Qt.PlainText)
         intv_row.addWidget(lbl_intv, 1)
         self.interval_val = QSpinBox(); self.interval_val.setRange(1, 999999); self.interval_val.setValue(100)
         self.interval_val.setAlignment(Qt.AlignCenter)
@@ -959,7 +1122,7 @@ class MacroWindow(QMainWindow):
         t3.addLayout(intv_row)
 
         count_row = QHBoxLayout(); count_row.setSpacing(14)
-        lbl_count = QLabel("클릭 횟수"); lbl_count.setObjectName("fieldLabel")
+        lbl_count = QLabel("클릭 횟수"); lbl_count.setObjectName("fieldLabel"); lbl_count.setTextFormat(Qt.PlainText)
         count_row.addWidget(lbl_count)
         self.radio_infinite = QRadioButton("무한 반복"); self.radio_infinite.setChecked(True)
         self.radio_finite = QRadioButton("지정 횟수")
@@ -980,7 +1143,7 @@ class MacroWindow(QMainWindow):
 
         # ===== Click type card =====
         click_card, clc = self._card()
-        lbl_click = QLabel("마우스 클릭 종류"); lbl_click.setObjectName("fieldLabel")
+        lbl_click = QLabel("마우스 클릭 종류"); lbl_click.setObjectName("fieldLabel"); lbl_click.setTextFormat(Qt.PlainText)
         clc.addWidget(lbl_click)
         self.click_type = QComboBox()
         self.click_type.addItems(["왼쪽 클릭", "오른쪽 클릭", "왼쪽 더블 클릭"])
@@ -1004,7 +1167,7 @@ class MacroWindow(QMainWindow):
         status_card, sc = self._card()
         sc.setContentsMargins(16, 12, 16, 12)
         status_row = QHBoxLayout()
-        lbl_status = QLabel("상태"); lbl_status.setObjectName("fieldLabel")
+        lbl_status = QLabel("상태"); lbl_status.setObjectName("fieldLabel"); lbl_status.setTextFormat(Qt.PlainText)
         status_row.addWidget(lbl_status)
         ver_lbl = QLabel(f"v{APP_VERSION}")
         ver_lbl.setObjectName("hint")
@@ -1026,7 +1189,7 @@ class MacroWindow(QMainWindow):
         # ===== Console / log =====
         log_card, lg = self._card()
         log_head = QHBoxLayout(); log_head.setContentsMargins(0, 0, 0, 0)
-        lbl_log = QLabel("실시간 로그"); lbl_log.setObjectName("cardTitle")
+        lbl_log = QLabel("실시간 로그"); lbl_log.setObjectName("cardTitle"); lbl_log.setTextFormat(Qt.PlainText)
         lbl_log.setStyleSheet("font-size:13px; font-weight:600;")
         log_head.addWidget(lbl_log)
         log_head.addStretch()
@@ -1054,13 +1217,14 @@ class MacroWindow(QMainWindow):
 
         # ===== Hotkey & Failsafe guide =====
         keys_card, kc = self._card()
-        lbl_keys = QLabel("단축키 · 비상 정지"); lbl_keys.setObjectName("cardTitle")
+        lbl_keys = QLabel("단축키 · 비상 정지"); lbl_keys.setObjectName("cardTitle"); lbl_keys.setTextFormat(Qt.PlainText)
         lbl_keys.setStyleSheet("font-size:13px; font-weight:600;")
         kc.addWidget(lbl_keys)
         for key, desc in (("F8", "현재 커서 위치로 좌표 고정"),
                           ("F9", "매크로 예약 · 실행"),
                           ("F10", "매크로 비상 정지"),
-                          ("모서리", f"실행 중 커서를 화면 네 모서리({CORNER_FAILSAFE_MARGIN_PX}px 이내)로 밀면 즉시 정지")):
+                          ("모서리", f"실행 중 커서를 화면 네 모서리({CORNER_FAILSAFE_MARGIN_PX}px 이내)로 밀면 즉시 정지"),
+                          ("커서 이동", f"고정 좌표 반복 중 커서를 {CURSOR_MOVE_FAILSAFE_PX}px 이상 움직이면 즉시 정지")):
             kc.addLayout(self._key_row(key, desc))
         if IS_MACOS:
             mac_hint = QLabel("macOS에서는 Fn 키와 함께 누르거나, 시스템 설정 > 키보드에서 "
@@ -1161,6 +1325,8 @@ class MacroWindow(QMainWindow):
         self.open_log_btn.clicked.connect(self._open_log_dir)
         self.feedback_action_btn.clicked.connect(self._open_log_dir)
         self.feedback_close_btn.clicked.connect(self.feedback_banner.hide)
+        self.hotkey_retry_btn.clicked.connect(self._start_hotkey_listener)
+        self.hotkey_close_btn.clicked.connect(self._hide_hotkey_banner)
 
         self.update_open_btn.clicked.connect(self._open_manual_release_page)
         self.update_retry_btn.clicked.connect(lambda: self._start_update_check(user_initiated=True))
@@ -1179,10 +1345,13 @@ class MacroWindow(QMainWindow):
         self.bridge.coord_locked_signal.connect(self._on_coord_locked)
         self.bridge.countdown_tick.connect(self._on_tick)
         self.bridge.reset_ring_signal.connect(self.countdown_ring.reset)
-        self.bridge.release_sleep_signal.connect(self._on_worker_release_sleep)
-        self.bridge.worker_finished_signal.connect(self._on_worker_finished)
-        self.bridge.failsafe_triggered_signal.connect(self._on_failsafe_triggered)
+        self.bridge.release_sleep_signal.connect(self._on_worker_release_sleep, Qt.QueuedConnection)
+        self.bridge.worker_finished_signal.connect(self._on_worker_finished, Qt.QueuedConnection)
+        self.bridge.failsafe_triggered_signal.connect(self._on_failsafe_triggered, Qt.QueuedConnection)
+        self.bridge.move_failsafe_triggered_signal.connect(self._on_move_failsafe_triggered, Qt.QueuedConnection)
         self.bridge.feedback_signal.connect(self._show_feedback)
+        self.bridge.hotkey_start_signal.connect(self._on_start, Qt.QueuedConnection)
+        self.bridge.hotkey_stop_signal.connect(self._on_stop, Qt.QueuedConnection)
         self.bridge.click_done_signal.connect(lambda s: self._append_log(s, "success"))
         self.bridge.interval_count_signal.connect(
             lambda d, m: self._append_log(f"[반복] 클릭 {d} / {'무한' if m == -1 else m}", "normal")
@@ -1213,14 +1382,27 @@ class MacroWindow(QMainWindow):
         return bool(self.macro_thread and self.macro_thread.is_alive())
 
     def _get_screen_geometries(self) -> list[tuple[int, int, int, int]]:
-        screens = QGuiApplication.screens()
-        if not screens:
-            return [(0, 0, 1920, 1080)]
-        rects = []
-        for s in screens:
-            g = s.geometry()
-            rects.append((int(g.x()), int(g.y()), int(g.width()), int(g.height())))
-        return rects
+        return get_monitor_geometries()
+
+    def _update_sticky_bar_visibility(self):
+        visible = (not self.panic_bar.isHidden()) or (not self.hotkey_banner.isHidden())
+        self.sticky_bar_wrap.setVisible(visible)
+
+    def _hide_hotkey_banner(self):
+        self.hotkey_banner.hide()
+        self._update_sticky_bar_visibility()
+
+    def _refresh_panic_bar_text(self):
+        if self._hotkeys_enabled and not self._hotkey_available:
+            self.panic_desc_lbl.setText(
+                "매크로 실행 중 (단축키 F10 비활성) — 화면 모서리로 커서 이동, 커서 크게 움직이기, "
+                "또는 오른쪽 '비상 정지' 버튼으로 즉시 멈출 수 있어요."
+            )
+        else:
+            self.panic_desc_lbl.setText(
+                "매크로 실행 중 — F10 키, 화면 모서리로 커서 이동, 커서 크게 움직이기, "
+                "또는 오른쪽 버튼으로 즉시 멈출 수 있어요."
+            )
 
     def _set_running_ui(self, running: bool):
         self.start_btn.setEnabled(not running and not self._killswitch_active)
@@ -1228,15 +1410,19 @@ class MacroWindow(QMainWindow):
         self.stop_btn.setProperty("running", running)
         self.stop_btn.style().unpolish(self.stop_btn)
         self.stop_btn.style().polish(self.stop_btn)
+        self._refresh_panic_bar_text()
         self.panic_bar.setVisible(running)
+        self._update_sticky_bar_visibility()
 
-    def _on_worker_finished(self):
-        if not self._is_macro_running():
-            self._set_running_ui(False)
+    def _on_worker_finished(self, run_id=None):
+        if run_id is not None and run_id != self._run_seq:
+            return
+        self._set_running_ui(False)
 
-    def _on_worker_release_sleep(self):
-        if not self._is_macro_running():
-            self._release_sleep()
+    def _on_worker_release_sleep(self, run_id=None):
+        if run_id is not None and run_id != self._run_seq:
+            return
+        self._release_sleep()
 
     def _on_clear_log(self):
         self.log_box.clear()
@@ -1621,9 +1807,13 @@ class MacroWindow(QMainWindow):
         self.cursor_timer.timeout.connect(self._update_cursor_pos)
         self.clock_timer = QTimer(self)
         self.clock_timer.timeout.connect(self._update_clock)
+        self.hotkey_health_timer = QTimer(self)
+        self.hotkey_health_timer.timeout.connect(self._check_hotkey_listener_health)
         if start:
             self.cursor_timer.start(50)
             self.clock_timer.start(50)
+            if self._hotkeys_enabled:
+                self.hotkey_health_timer.start(1000)
 
     def _update_cursor_pos(self):
         try:
@@ -1683,35 +1873,106 @@ class MacroWindow(QMainWindow):
         self.countdown_ring.set_progress(progress, ring_text)
 
     # ─── Global Hotkeys via pynput ───
-    def _start_hotkey_listener(self):
-        def on_press(key):
-            try:
-                if key == keyboard.Key.f8:
-                    pos = self.mouse.position
-                    self.bridge.coord_locked_signal.emit(int(pos[0]), int(pos[1]))
-                    self.bridge.log_signal.emit("[HOTKEY] F8: 좌표 고정됨", "system")
-                elif key == keyboard.Key.f9:
-                    self.bridge.log_signal.emit("[HOTKEY] F9: 매크로 시작", "system")
-                    QTimer.singleShot(0, self._on_start)
-                elif key == keyboard.Key.f10:
-                    self.bridge.log_signal.emit("[HOTKEY] F10: 긴급 정지", "system")
-                    QTimer.singleShot(0, self._on_stop)
-            except Exception as e:
-                self.bridge.log_signal.emit(f"[ERROR] Hotkey: {e}", "error")
+    def _handle_hotkey_press(self, key):
+        """pynput 백그라운드 스레드에서 호출되는 전역 단축키 콜백.
 
+        Qt 이벤트 루프가 없는 pynput 스레드에서는 QTimer.singleShot이 실행되지 않으므로
+        SignalBridge의 QueuedConnection 시그널로 메인 스레드에 전달한다.
+        특히 F10 비상 정지는 이벤트 루프를 기다리지 않고 즉시 macro_stop.set()을 호출한다.
+        """
         try:
-            self.hotkey_listener = keyboard.Listener(on_press=on_press)
+            if key == keyboard.Key.f8:
+                pos = self.mouse.position
+                self.bridge.coord_locked_signal.emit(int(pos[0]), int(pos[1]))
+                self.bridge.log_signal.emit("[HOTKEY] F8: 좌표 고정됨", "system")
+            elif key == keyboard.Key.f9:
+                self.bridge.log_signal.emit("[HOTKEY] F9: 매크로 시작", "system")
+                self.bridge.hotkey_start_signal.emit()
+            elif key == keyboard.Key.f10:
+                self.macro_stop.set()
+                self.bridge.log_signal.emit("[HOTKEY] F10: 긴급 정지", "system")
+                self.bridge.hotkey_stop_signal.emit()
+        except Exception as e:
+            self.bridge.log_signal.emit(f"[ERROR] Hotkey: {e}", "error")
+
+    def _report_hotkey_failure(self, reason: str = ""):
+        self._hotkey_available = False
+        self._hotkey_error_detail = str(reason or "").strip()
+        self._refresh_panic_bar_text()
+
+        extra_perm = (
+            " macOS 시스템 설정 > 개인정보 보호 및 보안에서 '손쉬운 사용'과 '입력 모니터링' 권한을 확인해 주세요."
+            if IS_MACOS else ""
+        )
+        detail = f" ({self._hotkey_error_detail})" if self._hotkey_error_detail else ""
+        body = (
+            f"전역 단축키 리스너가 정상 동작하지 않아 F8~F10 키를 사용할 수 없어요{detail}. "
+            f"화면 상단의 '비상 정지' 버튼, 모서리 비상 정지, 고정 좌표 커서 이동 중지를 사용해 주세요.{extra_perm}"
+        )
+        self.hotkey_body_lbl.setText(body)
+        self.hotkey_banner.show()
+        self._update_sticky_bar_visibility()
+
+        if not self._hotkey_failure_reported:
+            self._hotkey_failure_reported = True
+            logging.warning(f"전역 단축키 리스너 비활성: {self._hotkey_error_detail or 'unknown'}")
+            self._append_log(f"[경고] {body}", "warning")
+            if not self._is_macro_running():
+                self._update_status("단축키 비활성 (버튼·모서리 정지 사용)")
+
+    def _check_hotkey_listener_health(self) -> bool:
+        if not self._hotkeys_enabled:
+            return True
+        listener = self.hotkey_listener
+        if listener is None:
+            self._report_hotkey_failure("리스너 시작 실패")
+            return False
+        if getattr(listener, "IS_TRUSTED", True) is False:
+            self._report_hotkey_failure("입력 모니터링/손쉬운 사용 권한 없음")
+            return False
+        try:
+            alive = bool(listener.is_alive())
+        except Exception as e:
+            self._report_hotkey_failure(f"상태 확인 오류: {e}")
+            return False
+        if not alive:
+            self._report_hotkey_failure("리스너 스레드가 예기치 않게 종료됨")
+            return False
+        self._hotkey_available = True
+        return True
+
+    def _start_hotkey_listener(self):
+        self._hotkeys_enabled = True
+        if self.hotkey_listener is not None:
+            try:
+                self.hotkey_listener.stop()
+            except Exception:
+                pass
+            self.hotkey_listener = None
+
+        self._hotkey_failure_reported = False
+        try:
+            self.hotkey_listener = keyboard.Listener(on_press=self._handle_hotkey_press)
             self.hotkey_listener.daemon = True
             self.hotkey_listener.start()
         except Exception as e:
             self.hotkey_listener = None
-            logging.warning(f"전역 단축키 리스너 시작 실패: {e}")
-            self._append_log(
-                "[알림] 전역 단축키(F8~F10) 등록에 실패했어요. 화면의 버튼과 모서리 비상 정지를 사용해 주세요.",
-                "warning",
-            )
+            self._report_hotkey_failure(str(e))
+            return
 
-    # ─── Failsafe check helper (worker-thread safe) ───
+        if not self._check_hotkey_listener_health():
+            return
+
+        self.hotkey_banner.hide()
+        self._update_sticky_bar_visibility()
+        self._refresh_panic_bar_text()
+        if not self._is_macro_running() and "단축키 비활성" in self.status_badge.text():
+            self._update_status("대기 중 (IDLE)")
+        if self._start_timers:
+            # 비동기 훅 등록 실패(예: start() 직후 스레드 종료)를 빠르게 감지한다.
+            QTimer.singleShot(300, self._check_hotkey_listener_health)
+
+    # ─── Failsafe check helpers (worker-thread safe) ───
     def _check_worker_failsafe(self, corner_failsafe: bool, screen_rects) -> bool:
         if not corner_failsafe or not screen_rects:
             return False
@@ -1723,6 +1984,25 @@ class MacroWindow(QMainWindow):
         if is_cursor_in_failsafe_corner(x, y, screen_rects):
             self.macro_stop.set()
             self.bridge.failsafe_triggered_signal.emit(x, y)
+            return True
+        return False
+
+    def _check_cursor_move_failsafe(
+        self,
+        stop_on_move: bool,
+        anchor_x: int | None,
+        anchor_y: int | None,
+    ) -> bool:
+        if not stop_on_move or anchor_x is None or anchor_y is None:
+            return False
+        try:
+            pos = self.mouse.position
+            cx, cy = int(pos[0]), int(pos[1])
+        except Exception:
+            return False
+        if is_cursor_moved_away(cx, cy, anchor_x, anchor_y, CURSOR_MOVE_FAILSAFE_PX):
+            self.macro_stop.set()
+            self.bridge.move_failsafe_triggered_signal.emit(cx, cy, int(anchor_x), int(anchor_y))
             return True
         return False
 
@@ -1745,11 +2025,34 @@ class MacroWindow(QMainWindow):
         self._set_running_ui(False)
         self._release_sleep()
 
+    def _on_move_failsafe_triggered(self, cx: int, cy: int, ax: int, ay: int):
+        if self._failsafe_handled:
+            return
+        self._failsafe_handled = True
+        self.macro_stop.set()
+        self._update_status("비상 정지됨 (커서 이동 감지)")
+        self._append_log(
+            f"[비상 정지] 커서가 고정 좌표({ax}, {ay})에서 ({cx}, {cy})로 {CURSOR_MOVE_FAILSAFE_PX}px 이상 벗어나 매크로를 즉시 중단했어요.",
+            "error",
+        )
+        self._show_feedback(
+            "warning",
+            "커서 이동 비상 정지가 작동했어요",
+            f"고정 좌표({ax}, {ay})에서 커서가 ({cx}, {cy})로 이동해 사용자 개입으로 판단하고 매크로를 멈췄어요.",
+        )
+        self.countdown_ring.reset()
+        self._set_running_ui(False)
+        self._release_sleep()
+
     # ─── Mouse Click ───
-    def _perform_click(self, click_type_str, x=None, y=None):
+    def _perform_click(self, click_type_str, x=None, y=None) -> bool:
+        if self.macro_stop.is_set():
+            return False
         if x is not None and y is not None:
             self.mouse.position = (x, y)
             time.sleep(0.005)
+            if self.macro_stop.is_set():
+                return False
 
         btn = Button.left
         if "오른쪽" in click_type_str or "Right" in click_type_str:
@@ -1762,6 +2065,7 @@ class MacroWindow(QMainWindow):
 
         cx, cy = self.mouse.position
         self.bridge.click_done_signal.emit(f"[딸깍] ({int(cx)}, {int(cy)}) 클릭 완료")
+        return True
 
     # ─── Start Macro ───
     def _on_start(self) -> bool:
@@ -1787,10 +2091,13 @@ class MacroWindow(QMainWindow):
                 return False
 
         self.feedback_banner.hide()
+        if self._hotkeys_enabled:
+            self._check_hotkey_listener_health()
         tab_idx = self.tabs.currentIndex()
         click_type_str = self.click_type.currentText()
         use_locked = self.use_locked_cb.isChecked()
         corner_failsafe = self.corner_failsafe_cb.isChecked()
+        stop_on_move = self.stop_on_move_cb.isChecked()
         screen_rects = tuple(self._get_screen_geometries())
 
         tx, ty = None, None
@@ -1817,6 +2124,7 @@ class MacroWindow(QMainWindow):
                 )
                 return False
 
+        next_run_id = self._run_seq + 1
         if tab_idx == 0:  # Countdown
             h = self.delay_h.value()
             m = self.delay_m.value()
@@ -1833,6 +2141,7 @@ class MacroWindow(QMainWindow):
             worker = threading.Thread(
                 target=self._worker_countdown,
                 args=(total, click_type_str, tx, ty, corner_failsafe, screen_rects),
+                kwargs={"run_id": next_run_id},
                 daemon=True,
             )
         elif tab_idx == 1:  # Scheduled
@@ -1850,6 +2159,7 @@ class MacroWindow(QMainWindow):
             worker = threading.Thread(
                 target=self._worker_scheduled,
                 args=(target_ts, click_type_str, tx, ty, corner_failsafe, screen_rects),
+                kwargs={"run_id": next_run_id},
                 daemon=True,
             )
         elif tab_idx == 2:  # Interval
@@ -1866,11 +2176,13 @@ class MacroWindow(QMainWindow):
             worker = threading.Thread(
                 target=self._worker_interval,
                 args=(interval_ms, max_clicks, click_type_str, tx, ty, corner_failsafe, screen_rects),
+                kwargs={"stop_on_move": stop_on_move, "run_id": next_run_id},
                 daemon=True,
             )
         else:
             return False
 
+        self._run_seq = next_run_id
         self.macro_stop.clear()
         self._failsafe_handled = False
         self.macro_thread = worker
@@ -1898,7 +2210,7 @@ class MacroWindow(QMainWindow):
             logging.info('절전 방지 해제')
 
     # ─── Workers ───
-    def _worker_countdown(self, total, click_type, tx, ty, corner_failsafe=False, screen_rects=()):
+    def _worker_countdown(self, total, click_type, tx, ty, corner_failsafe=False, screen_rects=(), *, run_id=None):
         try:
             h = int(total // 3600)
             m = int((total % 3600) // 60)
@@ -1924,7 +2236,8 @@ class MacroWindow(QMainWindow):
 
             self.bridge.countdown_tick.emit(0, total)
             logging.info('카운트다운 완료 - 클릭 실행')
-            self._perform_click(click_type, tx, ty)
+            if not self._perform_click(click_type, tx, ty):
+                return
             self.bridge.status_signal.emit("완료")
             self.bridge.log_signal.emit("[완료] 카운트다운 클릭을 실행했어요.", "success")
             self.bridge.feedback_signal.emit("success", "카운트다운 클릭을 완료했어요", "실행 기록은 로그 폴더에 자동 저장됐어요.")
@@ -1935,10 +2248,10 @@ class MacroWindow(QMainWindow):
             self.bridge.status_signal.emit("오류 발생")
         finally:
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
-            self.bridge.release_sleep_signal.emit()
-            self.bridge.worker_finished_signal.emit()
+            self.bridge.release_sleep_signal.emit(run_id)
+            self.bridge.worker_finished_signal.emit(run_id)
 
-    def _worker_scheduled(self, target_ts, click_type, tx, ty, corner_failsafe=False, screen_rects=()):
+    def _worker_scheduled(self, target_ts, click_type, tx, ty, corner_failsafe=False, screen_rects=(), *, run_id=None):
         try:
             dt_str = datetime.fromtimestamp(target_ts).strftime("%H:%M:%S.%f")[:-3]
             logging.info(f'예약 클릭 시작: {dt_str}')
@@ -1964,7 +2277,8 @@ class MacroWindow(QMainWindow):
                 return
 
             logging.info('예약 시각 도달 - 클릭 실행')
-            self._perform_click(click_type, tx, ty)
+            if not self._perform_click(click_type, tx, ty):
+                return
             actual = datetime.now().strftime("%H:%M:%S.%f")[:-3]
             self.bridge.status_signal.emit("완료")
             self.bridge.log_signal.emit(f"[완료] 예약 클릭을 실행했어요 ({actual})", "success")
@@ -1975,20 +2289,37 @@ class MacroWindow(QMainWindow):
             self.bridge.status_signal.emit("오류 발생")
         finally:
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
-            self.bridge.release_sleep_signal.emit()
-            self.bridge.worker_finished_signal.emit()
+            self.bridge.release_sleep_signal.emit(run_id)
+            self.bridge.worker_finished_signal.emit(run_id)
 
-    def _worker_interval(self, interval_ms, max_clicks, click_type, tx, ty, corner_failsafe=False, screen_rects=()):
+    def _worker_interval(
+        self,
+        interval_ms,
+        max_clicks,
+        click_type,
+        tx,
+        ty,
+        corner_failsafe=False,
+        screen_rects=(),
+        *,
+        stop_on_move=True,
+        run_id=None,
+    ):
         try:
             interval_s = interval_ms / 1000.0
             logging.info(f'반복 클릭 시작: 간격={interval_ms}ms, 횟수={"무한" if max_clicks == -1 else max_clicks}')
             self.bridge.status_signal.emit(f"반복 클릭 중 (매 {interval_ms}ms)")
             clicks = 0
             run_start = time.time()
+            has_locked_anchor = False
 
             while max_clicks == -1 or clicks < max_clicks:
+                # 매 클릭 직전(커서를 고정 좌표로 옮기기 전)에 정지·모서리·커서 이동을 검사한다.
                 if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
                     logging.info(f'반복 클릭 사용자 중단 ({clicks}회 완료)')
+                    return
+                if has_locked_anchor and self._check_cursor_move_failsafe(stop_on_move, tx, ty):
+                    logging.info(f'반복 클릭 커서 이동 비상 정지 ({clicks}회 완료)')
                     return
 
                 # ── 폭주 방지 안전 상한 ── 무한 모드에서도 강제 정지한다.
@@ -2017,13 +2348,18 @@ class MacroWindow(QMainWindow):
                     )
                     return
 
-                self._perform_click(click_type, tx, ty)
+                if not self._perform_click(click_type, tx, ty):
+                    return
+                if tx is not None and ty is not None:
+                    has_locked_anchor = True
                 clicks += 1
                 self.bridge.interval_count_signal.emit(clicks, max_clicks)
 
                 sleep_start = time.time()
                 while time.time() - sleep_start < interval_s:
                     if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
+                        return
+                    if has_locked_anchor and self._check_cursor_move_failsafe(stop_on_move, tx, ty):
                         return
                     time.sleep(0.01)
 
@@ -2037,8 +2373,8 @@ class MacroWindow(QMainWindow):
             self.bridge.status_signal.emit("오류 발생")
         finally:
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
-            self.bridge.release_sleep_signal.emit()
-            self.bridge.worker_finished_signal.emit()
+            self.bridge.release_sleep_signal.emit(run_id)
+            self.bridge.worker_finished_signal.emit(run_id)
 
     def closeEvent(self, event):
         if (
@@ -2062,6 +2398,8 @@ class MacroWindow(QMainWindow):
 
         self.macro_stop.set()
         self._release_sleep()
+        if getattr(self, 'hotkey_health_timer', None) is not None:
+            self.hotkey_health_timer.stop()
         if getattr(self, 'hotkey_listener', None) is not None:
             try:
                 self.hotkey_listener.stop()
@@ -2104,6 +2442,10 @@ def main():
 
         window = MacroWindow()
         instance_server = InstanceServer(lambda _msg: window.bring_to_front(), parent=window)
+        if not instance_server.is_listening and getattr(instance_server, "already_locked", False):
+            already_running()
+            logging.info('동시 실행 감지로 기존 인스턴스를 활성화하고 종료합니다.')
+            sys.exit(0)
         app.aboutToQuit.connect(instance_server.close)
         window.show()
         # 전체 절대경로(민감정보)는 기록하지 않고 파일명만 남긴다.

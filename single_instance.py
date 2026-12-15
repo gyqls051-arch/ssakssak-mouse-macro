@@ -1,10 +1,27 @@
 """QLocalServer/QLocalSocket 기반 단일 인스턴스 가드."""
 from __future__ import annotations
 
+import logging
+import sys
 from typing import Callable, Optional
 
 from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
+
+IS_WINDOWS = sys.platform.startswith("win")
+ERROR_ALREADY_EXISTS = 183
+
+if IS_WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    _kernel32.CreateMutexW.restype = wintypes.HANDLE
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+else:
+    _kernel32 = None
 
 
 INSTANCE_KEY = "SSAKSSAK_MACRO_SINGLE_INSTANCE_v1"
@@ -17,7 +34,7 @@ def already_running(
     timeout_ms: int = HANDSHAKE_TIMEOUT_MS,
     retries: int = RETRY_COUNT,
 ) -> bool:
-    """기존 인스턴스가 실행 중이면 창 활성화 신호를 보내고 True를 반환한다."""
+    """기존 인스턴스가 살아 있고 ack('ok')로 응답하면 True를 반환한다."""
     for _ in range(max(1, retries)):
         sock = QLocalSocket()
         sock.connectToServer(server_name)
@@ -27,11 +44,16 @@ def already_running(
                 sock.flush()
                 if sock.bytesToWrite() > 0:
                     sock.waitForBytesWritten(timeout_ms)
-                # 서버가 메시지를 읽고 ack("ok")를 돌려줄 때까지 대기 (Windows pipe 조기 종료 방지)
-                sock.waitForReadyRead(timeout_ms)
+                # 서버가 메시지를 읽고 ack("ok")를 돌려줄 때까지 대기 (Windows pipe 조기 종료 및 멈춘 인스턴스 오탐 방지)
+                if sock.waitForReadyRead(timeout_ms):
+                    ack = bytes(sock.readAll()).strip()
+                    if ack == b"ok":
+                        return True
+                    logging.warning("단일 인스턴스 서버로부터 예상치 못한 응답을 받았습니다: %r", ack)
+                else:
+                    logging.warning("기존 인스턴스 서버 응답(ack) 대기 시간 초과")
             finally:
                 sock.disconnectFromServer()
-            return True
     return False
 
 
@@ -49,19 +71,54 @@ class InstanceServer(QObject):
         self._on_message = on_message
         self._server_name = server_name
         self._timeout_ms = timeout_ms
-        QLocalServer.removeServer(server_name)
+        self._mutex_handle = None
+        self._already_locked = False
         self._server = QLocalServer(self)
-        self._server.listen(server_name)
         self._server.newConnection.connect(self._on_new_connection)
+
+        if IS_WINDOWS and _kernel32 is not None:
+            # Windows Named Pipe는 같은 이름으로 둘 이상 listen이 성공할 수 있어
+            # 커널 Named Mutex로 동시 실행 레이스를 차단한다.
+            mutex_name = f"Local\\{server_name}"
+            handle = _kernel32.CreateMutexW(None, False, mutex_name)
+            err = ctypes.get_last_error()
+            if handle:
+                if err == ERROR_ALREADY_EXISTS:
+                    _kernel32.CloseHandle(handle)
+                    self._already_locked = True
+                    logging.warning("단일 인스턴스 뮤텍스가 이미 선점되어 있습니다: %s", server_name)
+                    return
+                self._mutex_handle = handle
+            else:
+                logging.warning("단일 인스턴스 뮤텍스 생성 실패 (err=%s)", err)
+
+        QLocalServer.removeServer(server_name)
+        if not self._server.listen(server_name):
+            logging.warning(
+                "단일 인스턴스 서버 listen 실패 (%s): %s",
+                server_name,
+                self._server.errorString(),
+            )
+            self._release_mutex()
 
     @property
     def is_listening(self) -> bool:
         return self._server.isListening()
 
+    @property
+    def already_locked(self) -> bool:
+        return self._already_locked
+
+    def _release_mutex(self) -> None:
+        if self._mutex_handle is not None and _kernel32 is not None:
+            _kernel32.CloseHandle(self._mutex_handle)
+            self._mutex_handle = None
+
     def close(self) -> None:
         if self._server.isListening():
             self._server.close()
         QLocalServer.removeServer(self._server_name)
+        self._release_mutex()
 
     def _on_new_connection(self) -> None:
         while self._server.hasPendingConnections():
