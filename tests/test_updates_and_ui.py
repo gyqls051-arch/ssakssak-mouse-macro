@@ -34,17 +34,17 @@ def test_v110_new_and_force_update_call_begin_with_tag_and_sha(make_window, monk
     win._on_update_result(
         {
             "kind": kind,
-            "latest": "1.0.2",
-            "release_tag": "v1.0.2",
+            "latest": "1.0.3",
+            "release_tag": "v1.0.3",
             "sha256": sha,
-            "message": "새 버전 v1.0.2이 있습니다.",
+            "message": "새 버전 v1.0.3이 있습니다.",
             "release_notes": "단일 인스턴스 및 비상 정지 보강",
             "manual_url": "https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest",
             "required": kind == "force_update",
         }
     )
 
-    begin_mock.assert_called_once_with("1.0.2", release_tag="v1.0.2", sha256=sha)
+    begin_mock.assert_called_once_with("1.0.3", release_tag="v1.0.3", sha256=sha)
 
 
 def test_v110_manual_update_does_not_call_begin_and_shows_reason_url_plaintext(make_window, monkeypatch):
@@ -58,7 +58,7 @@ def test_v110_manual_update_does_not_call_begin_and_shows_reason_url_plaintext(m
     win._on_update_result(
         {
             "kind": "manual_update",
-            "latest": "1.0.2",
+            "latest": "1.0.3",
             "reason": "unsigned_current",
             "message": "현재 앱에 디지털 서명이 없어 자동 설치할 수 없습니다. 공식 릴리스 페이지에서 새 버전을 직접 받아 주세요.",
             "manual_url": manual_url,
@@ -90,7 +90,7 @@ def test_v110_manual_update_hides_open_button_on_empty_or_untrusted_url(make_win
     win._on_update_result(
         {
             "kind": "manual_update",
-            "latest": "1.0.2",
+            "latest": "1.0.3",
             "reason": "tag_mismatch",
             "message": "배포 정보와 버전 번호가 맞지 않아 자동 설치할 수 없습니다.",
             "manual_url": "https://evil.example.com/releases/latest",
@@ -192,3 +192,18 @@ def test_static_labels_use_plaintext_format(make_window):
         if "싹싹" in lbl.text() and "김치" in lbl.text() and "<span" in lbl.text():
             continue
         assert lbl.textFormat() == Qt.PlainText, f"QLabel({lbl.objectName()!r}, {lbl.text()!r}) is not PlainText"
+
+
+def test_release_metadata_versions_match():
+    import json
+    import re
+    from pathlib import Path
+
+    root = Path(macro_app.__file__).resolve().parent
+    vinfo = (root / "version_info.txt").read_text(encoding="utf-8")
+    vjson = json.loads((root / "version.json").read_text(encoding="utf-8"))
+
+    file_ver = re.search(r"StringStruct\('FileVersion','([^']+)'\)", vinfo).group(1)
+    prod_ver = re.search(r"StringStruct\('ProductVersion','([^']+)'\)", vinfo).group(1)
+    assert macro_app.APP_VERSION == file_ver == prod_ver == vjson["latest_version"]
+    assert vjson.get("release_tag", f"v{macro_app.APP_VERSION}") == f"v{macro_app.APP_VERSION}"
