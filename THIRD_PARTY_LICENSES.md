@@ -74,6 +74,26 @@
 
 ---
 
+## 7. six (`pynput` 런타임 의존성)
+
+- **라이선스**: MIT License (`MIT`)
+- **저작권**: Copyright (c) 2010-2024 Benjamin Peterson
+- **출처**: https://github.com/benjaminp/six
+- **라이선스 전문**: https://github.com/benjaminp/six/blob/master/LICENSE
+- **포함 방식**: `pynput`의 전이 의존성으로 PyInstaller 번들에 포함됩니다.
+
+---
+
+## 8. PyObjC (`pyobjc-core`, `pyobjc-framework-Cocoa`, `pyobjc-framework-Quartz` — macOS 전용)
+
+- **라이선스**: MIT License (`MIT`)
+- **저작권**: Copyright (c) 2002-2025 Ronald Oussoren and contributors
+- **출처**: https://github.com/ronaldoussoren/pyobjc
+- **라이선스 전문**: https://github.com/ronaldoussoren/pyobjc/blob/master/pyobjc-core/License.txt
+- **포함 방식**: macOS 빌드(`SsakSsakMacro.app`)에서 `pynput`의 macOS 백엔드 의존성으로 번들에 포함됩니다. (Windows 빌드에는 포함되지 않습니다.)
+
+---
+
 ## 요약 표
 
 | 구성요소 | 라이선스 | 포함/사용 방식 | LGPL 교체 방법 |
@@ -84,6 +104,8 @@
 | Pretendard | SIL OFL-1.1 | `fonts/*.ttf` 리소스 번들 | 해당 없음 |
 | PyInstaller | GPL-2.0-or-later + Bootloader Exception | 빌드 도구 / 부트로더 | 해당 없음 (예외 적용) |
 | Lucide / Feather | ISC / MIT | `assets/brand/` 아이콘 | 해당 없음 |
+| six | MIT | `pynput` 전이 의존성 번들 | 해당 없음 |
+| PyObjC (macOS 전용) | MIT | macOS `.app` 내 `pynput` 백엔드 번들 | 해당 없음 |
 
 ---
 

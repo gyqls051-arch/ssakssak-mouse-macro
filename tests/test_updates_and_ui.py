@@ -177,3 +177,18 @@ def test_empty_state_and_log_html_escaping(make_window):
 
     win._on_clear_log()
     assert "로그를 비웠어요" in win.log_box.toPlainText()
+
+
+def test_static_labels_use_plaintext_format(make_window):
+    """의도된 RichText 라벨(브랜드 마크·좌표 값·시계)을 제외한 모든 QLabel은 PlainText를 사용한다."""
+    from PySide6.QtWidgets import QLabel
+
+    win = make_window()
+    rich_allowed = {win.live_coord, win.lock_coord, win.live_clock_label}
+    for lbl in win.findChildren(QLabel):
+        if lbl in rich_allowed:
+            continue
+        # 브랜드 헤더 마크("싹싹김치")만 span 색상 사용
+        if "싹싹" in lbl.text() and "김치" in lbl.text() and "<span" in lbl.text():
+            continue
+        assert lbl.textFormat() == Qt.PlainText, f"QLabel({lbl.objectName()!r}, {lbl.text()!r}) is not PlainText"

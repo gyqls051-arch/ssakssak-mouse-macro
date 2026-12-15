@@ -71,6 +71,9 @@ def test_already_running_mock_timeout_and_retry(monkeypatch):
             assert timeout_ms == single_instance.HANDSHAKE_TIMEOUT_MS
             return True
 
+        def readAll(self):
+            return b"ok"
+
         def disconnectFromServer(self):
             pass
 
@@ -84,3 +87,73 @@ def test_already_running_mock_timeout_and_retry(monkeypatch):
     monkeypatch.setattr(single_instance, "QLocalSocket", failing)
     assert single_instance.already_running("mock_key", retries=3) is False
     assert failing.call_count == 3
+
+
+def test_already_running_returns_false_when_server_does_not_ack_ok(monkeypatch):
+    """기존 창이 멈춰 ack('ok')를 돌려주지 않으면 조용히 종료하지 않고 False를 반환한다."""
+
+    class HungSocket:
+        def connectToServer(self, _name):
+            pass
+
+        def waitForConnected(self, _timeout_ms):
+            return True
+
+        def write(self, data):
+            return len(data)
+
+        def flush(self):
+            pass
+
+        def bytesToWrite(self):
+            return 0
+
+        def waitForReadyRead(self, _timeout_ms):
+            return False
+
+        def readAll(self):
+            return b""
+
+        def disconnectFromServer(self):
+            pass
+
+    monkeypatch.setattr(single_instance, "QLocalSocket", HungSocket)
+    assert single_instance.already_running("hung_key", timeout_ms=50, retries=2) is False
+
+    class BadAckSocket(HungSocket):
+        def waitForReadyRead(self, _timeout_ms):
+            return True
+
+        def readAll(self):
+            return b"err"
+
+    monkeypatch.setattr(single_instance, "QLocalSocket", BadAckSocket)
+    assert single_instance.already_running("bad_ack_key", timeout_ms=50, retries=2) is False
+
+
+def test_duplicate_instance_server_prevented_on_windows(qapp):
+    """Windows에서 같은 이름 서버를 두 번 열면 두 번째 서버는 Named Mutex로 차단된다."""
+    if not single_instance.IS_WINDOWS:
+        return
+    key = f"ssak_macro_dup_{uuid.uuid4().hex}"
+    s1 = single_instance.InstanceServer(lambda _m: None, server_name=key)
+    s2 = None
+    s3 = None
+    try:
+        assert s1.is_listening is True
+        assert s1.already_locked is False
+
+        s2 = single_instance.InstanceServer(lambda _m: None, server_name=key)
+        assert s2.is_listening is False
+        assert s2.already_locked is True
+    finally:
+        if s2 is not None:
+            s2.close()
+        s1.close()
+
+    # 첫 서버를 닫으면 다시 listen 가능해야 한다.
+    s3 = single_instance.InstanceServer(lambda _m: None, server_name=key)
+    try:
+        assert s3.is_listening is True
+    finally:
+        s3.close()
