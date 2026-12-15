@@ -1,10 +1,11 @@
+import ctypes
 import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QScrollArea
 from pynput import keyboard
 
@@ -334,8 +335,9 @@ def test_b1_start_hotkey_listener_wires_callback_in_background_thread(make_windo
     created_listeners = []
 
     class FakeListener:
-        def __init__(self, on_press=None):
+        def __init__(self, on_press=None, on_release=None):
             self.on_press = on_press
+            self.on_release = on_release
             self.daemon = False
             self._alive = False
             self.stopped = False
@@ -355,6 +357,10 @@ def test_b1_start_hotkey_listener_wires_callback_in_background_thread(make_windo
             t = threading.Thread(target=self.on_press, args=(key,))
             t.start()
             t.join(timeout=1.0)
+            if self.on_release is not None:
+                tr = threading.Thread(target=self.on_release, args=(key,))
+                tr.start()
+                tr.join(timeout=1.0)
 
     monkeypatch.setattr(macro_app.keyboard, "Listener", FakeListener)
     mouse = FakeMouse((640, 360))
@@ -566,8 +572,9 @@ def test_m2_hotkey_listener_unexpected_exit_and_untrusted_detected(make_window, 
     """start() 이후 리스너 스레드 종료(not is_alive) 또는 macOS 권한 없음(IS_TRUSTED=False)을 감지해야 한다."""
 
     class DyingListener:
-        def __init__(self, on_press=None):
+        def __init__(self, on_press=None, on_release=None):
             self.on_press = on_press
+            self.on_release = on_release
             self.daemon = False
             self.alive = True
             self.IS_TRUSTED = True
@@ -583,8 +590,8 @@ def test_m2_hotkey_listener_unexpected_exit_and_untrusted_detected(make_window, 
 
     holder = {}
 
-    def factory(on_press=None):
-        inst = DyingListener(on_press=on_press)
+    def factory(on_press=None, on_release=None):
+        inst = DyingListener(on_press=on_press, on_release=on_release)
         holder["inst"] = inst
         return inst
 
@@ -601,8 +608,8 @@ def test_m2_hotkey_listener_unexpected_exit_and_untrusted_detected(make_window, 
     assert "예기치 않게 종료" in win.hotkey_body_lbl.text()
 
     # 다시 연결 시 macOS 권한 없음(IS_TRUSTED=False) 감지
-    def untrusted_factory(on_press=None):
-        inst = DyingListener(on_press=on_press)
+    def untrusted_factory(on_press=None, on_release=None):
+        inst = DyingListener(on_press=on_press, on_release=on_release)
         inst.IS_TRUSTED = False
         return inst
 
@@ -693,5 +700,385 @@ def test_minor_worker_finished_restores_ui_and_sleep_even_while_thread_exiting(q
     finally:
         win._force_close = True
         win.close()
+        win.deleteLater()
+        qapp.processEvents()
+
+
+# ─── N1: No ctypes cache leak in _get_windows_monitor_geometries ───
+
+def test_n1_windows_monitor_geometries_no_ctypes_cache_growth(monkeypatch):
+    """_get_windows_monitor_geometries()를 200회 호출해도 ctypes 전역 타입 캐시가 늘어나지 않아야 한다."""
+    if not macro_app.IS_WINDOWS:
+        pytest.skip("Windows 전용 ctypes 캐시 회귀 테스트")
+
+    # 1회 워밍업
+    first = macro_app._get_windows_monitor_geometries()
+    assert len(first) >= 1
+    assert all(w > 0 and h > 0 for _x, _y, w, h in first)
+
+    ptr_before = len(ctypes._pointer_type_cache)
+    winfn_before = len(ctypes._win_functype_cache)
+
+    for _ in range(200):
+        rects = macro_app._get_windows_monitor_geometries()
+        assert rects == first
+
+    assert len(ctypes._pointer_type_cache) == ptr_before
+    assert len(ctypes._win_functype_cache) == winfn_before
+
+    # EnumDisplayMonitors가 0(실패)을 반환하면 빈 리스트를 반환해 Qt 폴백이 동작해야 한다.
+    fake_user32 = SimpleNamespace(EnumDisplayMonitors=lambda *_a: 0)
+    monkeypatch.setattr(macro_app, "_win_user32", fake_user32)
+    assert macro_app._get_windows_monitor_geometries() == []
+
+
+# ─── N2: F9 repeat suppression, stop_seq monotonic guard, immediate wait wake, safe emit ───
+
+def test_n2_f9_repeat_30_times_then_f10_stops_immediately_with_zero_restarts(make_window, monkeypatch, qapp):
+    """F9 30회 반복 후 F10 입력 시 F10 이후 재시작 0회·대기 지연 없이 즉시 정지해야 한다."""
+    mouse = FakeMouse((500, 500))
+    win = make_window(mouse_controller=mouse)
+    monkeypatch.setattr(win, "_get_screen_geometries", lambda: [(0, 0, 1920, 1080)])
+    win.tabs.setCurrentIndex(0)  # 카운트다운 1시간 (update_interval=0.5s)
+    win.delay_h.setValue(1)
+    win.delay_m.setValue(0)
+    win.delay_s.setValue(0)
+
+    starts_total = 0
+    starts_after_f10 = 0
+    f10_fired = False
+    orig_on_start = win._on_start
+
+    def tracked_start(*args, **kwargs):
+        nonlocal starts_total, starts_after_f10
+        ok = orig_on_start(*args, **kwargs)
+        if ok:
+            starts_total += 1
+            if f10_fired:
+                starts_after_f10 += 1
+        return ok
+
+    monkeypatch.setattr(win, "_on_start", tracked_start)
+
+    # 1) F9 키를 떼지 않고 30회 OS 반복 입력 -> 1회만 시작 요청
+    def press_f9_repeat():
+        for _ in range(30):
+            win._handle_hotkey_press(keyboard.Key.f9)
+
+    t_hold = threading.Thread(target=press_f9_repeat)
+    t_hold.start()
+    t_hold.join(timeout=1.0)
+    QCoreApplication.processEvents()
+
+    assert starts_total == 1
+    assert win._is_macro_running() is True
+
+    # 2) F10 입력 -> 1시간 카운트다운 워커가 update_interval(0.5s)을 기다리지 않고 즉시 종료
+    f10_fired = True
+    t0 = time.monotonic()
+    t_f10 = threading.Thread(target=win._handle_hotkey_press, args=(keyboard.Key.f10,))
+    t_f10.start()
+    t_f10.join(timeout=1.0)
+    assert win.macro_stop.is_set() is True
+
+    win.macro_thread.join(timeout=0.35)
+    elapsed = time.monotonic() - t0
+    QCoreApplication.processEvents()
+
+    assert win._is_macro_running() is False
+    assert elapsed < 0.35
+    assert starts_after_f10 == 0
+    assert win.macro_stop.is_set() is True
+
+    # 3) F9 press+release 30회를 이벤트 루프 처리 전에 모두 큐에 쌓고 F10을 누른 경우에도
+    #    정지 순번(_stop_seq) 비교로 F10 이전 시작 요청이 전부 무효화되어야 한다.
+    win._handle_hotkey_release(keyboard.Key.f9)
+    f10_fired = True
+    starts_after_f10 = 0
+
+    def flood_f9_then_f10():
+        for _ in range(30):
+            win._handle_hotkey_press(keyboard.Key.f9)
+            win._handle_hotkey_release(keyboard.Key.f9)
+        win._handle_hotkey_press(keyboard.Key.f10)
+
+    t_flood = threading.Thread(target=flood_f9_then_f10)
+    t_flood.start()
+    t_flood.join(timeout=1.0)
+    QCoreApplication.processEvents()
+
+    assert starts_after_f10 == 0
+    assert win._is_macro_running() is False
+    assert win.macro_stop.is_set() is True
+
+    # 4) 창 비활성화 시 F9 눌림 상태가 초기화되어야 한다.
+    win._handle_hotkey_press(keyboard.Key.f9)
+    assert win._f9_pressed is True
+    win.changeEvent(QEvent(QEvent.ActivationChange))
+    assert win._f9_pressed is False
+
+    # 5) 종료 중 SignalBridge emit에서 RuntimeError가 나도 안전하게 무시한다.
+    class DestroyedSignal:
+        def emit(self, *_args):
+            raise RuntimeError("Internal C++ object already deleted")
+
+    monkeypatch.setattr(win.bridge, "log_signal", DestroyedSignal())
+    monkeypatch.setattr(win.bridge, "hotkey_stop_signal", DestroyedSignal())
+    win._handle_hotkey_press(keyboard.Key.f10)  # 예외 없이 통과해야 함
+
+
+# ─── N3: Windows NULL hook detection & macOS delayed IS_TRUSTED recovery ───
+
+def test_n3_windows_null_hook_detected_and_updates_banner_and_panic_bar(make_window, monkeypatch, qapp):
+    """Windows에서 SetWindowsHookEx가 NULL(0)을 반환하면 is_alive=True여도 실패로 감지하고 F10 안내를 제거한다."""
+    if not macro_app.IS_WINDOWS:
+        pytest.skip("Windows 전용 Win32 SystemHook 테스트")
+
+    from pynput._util.win32 import SystemHook
+
+    monkeypatch.setattr(SystemHook, "_SetWindowsHookEx", staticmethod(lambda *_args: 0))
+
+    win = make_window()
+    win._hotkey_grace_seconds = 0.05
+    try:
+        win._start_hotkey_listener()
+        listener = win.hotkey_listener
+        assert listener is not None
+
+        # 리스너 준비 및 유예 경과 대기
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and (not getattr(listener, "_ready", False) or time.monotonic() - win._hotkey_started_at < 0.08):
+            time.sleep(0.01)
+
+        assert listener.is_alive() is True
+        assert win._check_hotkey_listener_health() is False
+        assert win._hotkey_available is False
+        assert win.hotkey_banner.isHidden() is False
+        assert "훅" in win.hotkey_body_lbl.text()
+
+        win._set_running_ui(True)
+        assert "F10 비활성" in win.panic_desc_lbl.text()
+        assert "F10 키" not in win.panic_desc_lbl.text()
+    finally:
+        if win.hotkey_listener is not None:
+            win.hotkey_listener.stop()
+            win.hotkey_listener.join(timeout=1.0)
+            win.hotkey_listener = None
+
+
+def test_n3_macos_delayed_is_trusted_recovery_hides_banner(make_window, monkeypatch, qapp):
+    """macOS에서 _ready 전 성급한 오탐을 막고, IS_TRUSTED가 지연 후 True로 복구되면 배너와 상태를 정상 복원한다."""
+
+    class DelayedMacListener:
+        def __init__(self, on_press=None, on_release=None):
+            self.on_press = on_press
+            self.on_release = on_release
+            self.daemon = False
+            self._ready = False
+            self.IS_TRUSTED = False
+            self._alive = False
+
+        def start(self):
+            self._alive = True
+
+        def is_alive(self):
+            return self._alive
+
+        def stop(self):
+            self._alive = False
+
+    holder = {}
+
+    def factory(on_press=None, on_release=None):
+        inst = DelayedMacListener(on_press=on_press, on_release=on_release)
+        holder["inst"] = inst
+        return inst
+
+    monkeypatch.setattr(macro_app.keyboard, "Listener", factory)
+    win = make_window()
+    win._hotkey_grace_seconds = 0.5
+
+    # 1) start() 직후 _ready=False, IS_TRUSTED=False여도 유예 중에는 오탐 배너를 띄우지 않음
+    win._start_hotkey_listener()
+    assert win.hotkey_banner.isHidden() is True
+    assert win._hotkey_available is True
+
+    # 2) 준비 완료 후에도 IS_TRUSTED=False이면 경고 배너 표시 + 상태 변경
+    holder["inst"]._ready = True
+    assert win._check_hotkey_listener_health() is False
+    assert win._hotkey_available is False
+    assert win.hotkey_banner.isHidden() is False
+    assert "단축키 비활성" in win.status_badge.text()
+
+    # 3) 지연 후 IS_TRUSTED=True로 복구 -> 배너 숨김, 상태·패닉 바 문구 정상 복구
+    holder["inst"].IS_TRUSTED = True
+    assert win._check_hotkey_listener_health() is True
+    assert win._hotkey_available is True
+    assert win.hotkey_banner.isHidden() is True
+    assert win.sticky_bar_wrap.isHidden() is True
+    assert "IDLE" in win.status_badge.text()
+    win._set_running_ui(True)
+    assert "F10 키" in win.panic_desc_lbl.text()
+
+
+# ─── Minor 2: Dynamic panic bar stop methods ───
+
+def test_minor2_panic_bar_shows_only_active_stop_methods(make_window, monkeypatch, qapp):
+    """패닉 바는 현재 실제로 동작하는 정지 방법만 동적으로 안내해야 한다."""
+    win = make_window()
+    monkeypatch.setattr(win, "_get_screen_geometries", lambda: [(0, 0, 1920, 1080)])
+
+    # 1) 단축키 정상 + 모서리 ON + 카운트다운(이동 감지 미동작)
+    win._hotkeys_enabled = True
+    win._hotkey_available = True
+    monkeypatch.setattr(win, "_check_hotkey_listener_health", lambda: win._hotkey_available)
+    win.corner_failsafe_cb.setChecked(True)
+    win.tabs.setCurrentIndex(0)
+    win.delay_s.setValue(10)
+    assert win._on_start() is True
+    text = win.panic_desc_lbl.text()
+    assert "F10 키" in text
+    assert "화면 모서리" in text
+    assert "커서 크게 움직이기" not in text
+
+    # 모서리 OFF로 전환하면 패닉 바에서도 즉시 제거
+    win.corner_failsafe_cb.setChecked(False)
+    text = win.panic_desc_lbl.text()
+    assert "F10 키" in text
+    assert "화면 모서리" not in text
+    assert "커서 크게 움직이기" not in text
+    win._on_stop()
+    win.macro_thread.join(timeout=1.0)
+
+    # 2) 고정 좌표 반복 클릭 + 이동 감지 ON + 모서리 ON + 단축키 비활성
+    win._hotkey_available = False
+    win.corner_failsafe_cb.setChecked(True)
+    win.stop_on_move_cb.setChecked(True)
+    win._on_coord_locked(500, 500)
+    win.tabs.setCurrentIndex(2)
+    win.interval_val.setValue(100)
+    win.interval_unit.setCurrentIndex(0)
+    assert win._on_start() is True
+    text = win.panic_desc_lbl.text()
+    assert "F10 키" not in text
+    assert "F10 비활성" in text
+    assert "화면 모서리" in text
+    assert "커서 크게 움직이기" in text
+    win._on_stop()
+    win.macro_thread.join(timeout=1.0)
+
+    # 3) 고정 좌표 반복 클릭이지만 이동 감지 OFF -> '커서 크게 움직이기' 미표시
+    win.stop_on_move_cb.setChecked(False)
+    assert win._on_start() is True
+    assert "커서 크게 움직이기" not in win.panic_desc_lbl.text()
+    win._on_stop()
+    win.macro_thread.join(timeout=1.0)
+
+
+# ─── Minor 4: Coverage gap tests ───
+
+def test_minor4_stop_on_move_checkbox_off_passes_false_and_ignores_move(make_window, monkeypatch, qapp):
+    """UI의 커서 이동 중지 스위치를 OFF로 두면 워커에 stop_on_move=False가 전달되어 이동이 무시된다."""
+
+    class BigMoveMouse(FakeMouse):
+        def click(self, button, count=1):
+            super().click(button, count)
+            self._pos = (self._pos[0] + 120, self._pos[1])
+
+    mouse = BigMoveMouse((200, 200))
+    win = make_window(mouse_controller=mouse)
+    monkeypatch.setattr(win, "_get_screen_geometries", lambda: [(0, 0, 1920, 1080)])
+    win._on_coord_locked(500, 500)
+    win.stop_on_move_cb.setChecked(False)
+    win.tabs.setCurrentIndex(2)
+    win.interval_val.setValue(10)
+    win.interval_unit.setCurrentIndex(0)
+    win.radio_finite.setChecked(True)
+    win.click_count.setValue(3)
+
+    assert win._on_start() is True
+    win.macro_thread.join(timeout=2.0)
+    QCoreApplication.processEvents()
+
+    assert len(mouse.clicks) == 3
+    assert "완료" in win.status_badge.text()
+
+
+def test_minor4_hotkey_health_timer_starts_when_enabled(qapp, monkeypatch):
+    """start_timers=True 및 enable_hotkeys=True로 창 생성 시 단축키 건강 검사 타이머가 기동되어야 한다."""
+    monkeypatch.setattr(macro_app, "prevent_sleep", MagicMock())
+    monkeypatch.setattr(macro_app, "allow_sleep", MagicMock())
+
+    class StubListener:
+        def __init__(self, on_press=None, on_release=None):
+            self.daemon = False
+            self.stopped = False
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(macro_app.keyboard, "Listener", StubListener)
+    win = macro_app.MacroWindow(
+        enable_hotkeys=True,
+        check_updates=False,
+        mouse_controller=FakeMouse(),
+        start_timers=True,
+        interactive_dialogs=False,
+    )
+    try:
+        assert win.hotkey_health_timer is not None
+        assert win.hotkey_health_timer.isActive() is True
+        assert win.cursor_timer.isActive() is True
+    finally:
+        win._force_close = True
+        win.close()
+        win.deleteLater()
+        qapp.processEvents()
+
+
+def test_minor4_close_event_stops_hotkey_listener_and_health_timer(qapp, monkeypatch):
+    """창을 닫을 때 전역 단축키 리스너 stop()과 건강 검사 타이머 stop()이 반드시 호출되어야 한다."""
+    monkeypatch.setattr(macro_app, "prevent_sleep", MagicMock())
+    monkeypatch.setattr(macro_app, "allow_sleep", MagicMock())
+
+    created = []
+
+    class TrackedListener:
+        def __init__(self, on_press=None, on_release=None):
+            self.daemon = False
+            self.stop_calls = 0
+            created.append(self)
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def stop(self):
+            self.stop_calls += 1
+
+    monkeypatch.setattr(macro_app.keyboard, "Listener", TrackedListener)
+    win = macro_app.MacroWindow(
+        enable_hotkeys=True,
+        check_updates=False,
+        mouse_controller=FakeMouse(),
+        start_timers=True,
+        interactive_dialogs=False,
+    )
+    try:
+        assert len(created) == 1
+        assert win.hotkey_health_timer.isActive() is True
+        win._force_close = True
+        win.close()
+        assert created[0].stop_calls == 1
+        assert win.hotkey_health_timer.isActive() is False
+    finally:
         win.deleteLater()
         qapp.processEvents()

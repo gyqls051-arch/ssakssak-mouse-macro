@@ -23,6 +23,7 @@ IS_MACOS = sys.platform == "darwin"
 
 if IS_WINDOWS:
     import ctypes
+    from ctypes import wintypes as _wintypes
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -30,7 +31,7 @@ from PySide6.QtWidgets import (
     QRadioButton, QCheckBox, QTextEdit, QDateTimeEdit,
     QFrame, QSlider, QScrollArea, QSizePolicy, QMessageBox
 )
-from PySide6.QtCore import Qt, QTimer, Signal, QObject, QDateTime, QSize, QRectF, QUrl
+from PySide6.QtCore import Qt, QEvent, QTimer, Signal, QObject, QDateTime, QSize, QRectF, QUrl
 from PySide6.QtGui import (
     QIcon, QFont, QFontDatabase, QColor, QPalette,
     QPainter, QPen, QDesktopServices, QGuiApplication
@@ -190,43 +191,60 @@ def is_cursor_moved_away(
     return (dx * dx + dy * dy) >= (t * t)
 
 
+if IS_WINDOWS:
+    class _WIN_RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", _wintypes.LONG),
+            ("top", _wintypes.LONG),
+            ("right", _wintypes.LONG),
+            ("bottom", _wintypes.LONG),
+        ]
+
+    class _WIN_MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", _wintypes.DWORD),
+            ("rcMonitor", _WIN_RECT),
+            ("rcWork", _WIN_RECT),
+            ("dwFlags", _wintypes.DWORD),
+        ]
+
+    _WIN_LPRECT = ctypes.POINTER(_WIN_RECT)
+    _WIN_LPMONITORINFO = ctypes.POINTER(_WIN_MONITORINFO)
+    _WIN_MONITOR_ENUM_PROC = ctypes.WINFUNCTYPE(
+        _wintypes.BOOL,
+        _wintypes.HMONITOR,
+        _wintypes.HDC,
+        _WIN_LPRECT,
+        _wintypes.LPARAM,
+    )
+    _win_user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _win_user32.EnumDisplayMonitors.argtypes = [
+        _wintypes.HDC,
+        _WIN_LPRECT,
+        _WIN_MONITOR_ENUM_PROC,
+        _wintypes.LPARAM,
+    ]
+    _win_user32.EnumDisplayMonitors.restype = _wintypes.BOOL
+    _win_user32.GetMonitorInfoW.argtypes = [
+        _wintypes.HMONITOR,
+        _WIN_LPMONITORINFO,
+    ]
+    _win_user32.GetMonitorInfoW.restype = _wintypes.BOOL
+else:
+    _win_user32 = None
+
+
 def _get_windows_monitor_geometries() -> list[tuple[int, int, int, int]]:
     """Windows EnumDisplayMonitors/GetMonitorInfoW로 pynput(GetCursorPos)과 동일한 물리 픽셀 모니터 좌표를 조회한다."""
-    if not IS_WINDOWS:
+    if not IS_WINDOWS or _win_user32 is None:
         return []
     try:
-        from ctypes import wintypes
-
-        class _RECT(ctypes.Structure):
-            _fields_ = [
-                ("left", wintypes.LONG),
-                ("top", wintypes.LONG),
-                ("right", wintypes.LONG),
-                ("bottom", wintypes.LONG),
-            ]
-
-        class _MONITORINFO(ctypes.Structure):
-            _fields_ = [
-                ("cbSize", wintypes.DWORD),
-                ("rcMonitor", _RECT),
-                ("rcWork", _RECT),
-                ("dwFlags", wintypes.DWORD),
-            ]
-
-        user32 = ctypes.windll.user32
-        monitor_enum_proc = ctypes.WINFUNCTYPE(
-            wintypes.BOOL,
-            wintypes.HMONITOR,
-            wintypes.HDC,
-            ctypes.POINTER(_RECT),
-            wintypes.LPARAM,
-        )
         rects: list[tuple[int, int, int, int]] = []
 
         def _cb(hmon, _hdc, _lprect, _lparam):
-            mi = _MONITORINFO()
-            mi.cbSize = ctypes.sizeof(_MONITORINFO)
-            if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            mi = _WIN_MONITORINFO()
+            mi.cbSize = ctypes.sizeof(_WIN_MONITORINFO)
+            if _win_user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
                 r = mi.rcMonitor
                 w = int(r.right) - int(r.left)
                 h = int(r.bottom) - int(r.top)
@@ -234,11 +252,45 @@ def _get_windows_monitor_geometries() -> list[tuple[int, int, int, int]]:
                     rects.append((int(r.left), int(r.top), w, h))
             return True
 
-        user32.EnumDisplayMonitors(0, 0, monitor_enum_proc(_cb), 0)
+        if not _win_user32.EnumDisplayMonitors(None, None, _WIN_MONITOR_ENUM_PROC(_cb), 0):
+            return []
         return rects
     except Exception as e:
         logging.warning(f"Windows 모니터 물리 좌표 조회 실패: {e}")
         return []
+
+
+def _get_windows_hook_handle(listener) -> tuple[bool, int | None]:
+    """Windows pynput 리스너의 실제 Win32 훅 핸들을 조회한다.
+
+    pynput 1.8.2 Windows 백엔드는 Listener 인스턴스에 훅 핸들을 직접 저장하지 않고
+    `pynput._util.win32.SystemHook._HOOKS[listener.ident]._hook`에 보관한다.
+    (주의: Python 3.13의 threading.Thread._handle은 스레드 핸들이지 Win32 HHOOK이 아니다.)
+
+    Returns:
+        (inspected, handle):
+        - inspected=True, handle=양수: 유효한 훅 핸들 등록됨
+        - inspected=True, handle=0 또는 None: 훅 등록 실패(NULL) 또는 미등록
+        - inspected=False, handle=None: Win32 pynput 훅 구조가 없는 리스너(타 OS/단순 테스트 더블)
+    """
+    if not IS_WINDOWS or listener is None:
+        return (False, None)
+    try:
+        from pynput._util.win32 import SystemHook
+    except Exception:
+        SystemHook = None
+
+    ident = getattr(listener, "ident", None)
+    if SystemHook is not None and ident is not None:
+        hook_obj = SystemHook._HOOKS.get(ident)
+        if hook_obj is not None:
+            return (True, getattr(hook_obj, "_hook", None))
+        if hasattr(listener, "_message_loop"):
+            return (True, None)
+
+    if hasattr(listener, "_hook"):
+        return (True, getattr(listener, "_hook"))
+    return (False, None)
 
 
 def get_monitor_geometries() -> list[tuple[int, int, int, int]]:
@@ -368,7 +420,7 @@ class SignalBridge(QObject):
     move_failsafe_triggered_signal = Signal(int, int, int, int)  # (cur_x, cur_y, anchor_x, anchor_y)
     worker_finished_signal = Signal(object)  # run_id (or None) -> restore GUI running state
     feedback_signal = Signal(str, str, str)  # level, title, body
-    hotkey_start_signal = Signal()         # F9 from pynput thread -> GUI thread (QueuedConnection)
+    hotkey_start_signal = Signal(int)      # F9 from pynput thread (stop_seq) -> GUI thread (QueuedConnection)
     hotkey_stop_signal = Signal()          # F10 from pynput thread -> GUI thread (QueuedConnection)
 
 
@@ -497,10 +549,16 @@ class MacroWindow(QMainWindow):
         self._last_update_info = {}
         self._current_manual_url = ""
         self._run_seq = 0
+        self._hotkey_lock = threading.Lock()
+        self._f9_pressed = False
+        self._stop_seq = 0
         self._hotkeys_enabled = bool(enable_hotkeys)
         self._hotkey_available = False
         self._hotkey_failure_reported = False
         self._hotkey_error_detail = ""
+        self._hotkey_started_at = 0.0
+        self._hotkey_grace_seconds = 0.25
+        self._active_move_failsafe = False
         self._start_timers = bool(start_timers)
         self.hotkey_listener = None
         self.hotkey_health_timer = None
@@ -1340,6 +1398,8 @@ class MacroWindow(QMainWindow):
         for sp in (self.delay_h, self.delay_m, self.delay_s):
             sp.valueChanged.connect(self._sync_slider_from_fields)
 
+        self.corner_failsafe_cb.toggled.connect(lambda _c: self._refresh_panic_bar_text())
+
         self.bridge.log_signal.connect(self._append_log)
         self.bridge.status_signal.connect(self._update_status)
         self.bridge.coord_locked_signal.connect(self._on_coord_locked)
@@ -1350,8 +1410,8 @@ class MacroWindow(QMainWindow):
         self.bridge.failsafe_triggered_signal.connect(self._on_failsafe_triggered, Qt.QueuedConnection)
         self.bridge.move_failsafe_triggered_signal.connect(self._on_move_failsafe_triggered, Qt.QueuedConnection)
         self.bridge.feedback_signal.connect(self._show_feedback)
-        self.bridge.hotkey_start_signal.connect(self._on_start, Qt.QueuedConnection)
-        self.bridge.hotkey_stop_signal.connect(self._on_stop, Qt.QueuedConnection)
+        self.bridge.hotkey_start_signal.connect(self._on_hotkey_start, Qt.QueuedConnection)
+        self.bridge.hotkey_stop_signal.connect(self._on_hotkey_stop, Qt.QueuedConnection)
         self.bridge.click_done_signal.connect(lambda s: self._append_log(s, "success"))
         self.bridge.interval_count_signal.connect(
             lambda d, m: self._append_log(f"[반복] 클릭 {d} / {'무한' if m == -1 else m}", "normal")
@@ -1360,7 +1420,7 @@ class MacroWindow(QMainWindow):
         self._update_client = UpdateClient(
             UpdateConfig(UPDATE_REPO, "SsakSsakMacro.exe", "portable", "SsakSsak Macro"),
             APP_VERSION,
-            self.bridge.update_signal.emit,
+            lambda data: self._safe_emit(self.bridge.update_signal, data),
         )
         self.bridge.update_signal.connect(self._on_update_result)
         if check_updates:
@@ -1393,18 +1453,33 @@ class MacroWindow(QMainWindow):
         self._update_sticky_bar_visibility()
 
     def _refresh_panic_bar_text(self):
-        if self._hotkeys_enabled and not self._hotkey_available:
-            self.panic_desc_lbl.setText(
-                "매크로 실행 중 (단축키 F10 비활성) — 화면 모서리로 커서 이동, 커서 크게 움직이기, "
-                "또는 오른쪽 '비상 정지' 버튼으로 즉시 멈출 수 있어요."
-            )
+        hotkey_failed = bool(self._hotkeys_enabled and not self._hotkey_available)
+        hotkey_ok = bool(self._hotkeys_enabled and self._hotkey_available)
+        corner_ok = bool(self.corner_failsafe_cb.isChecked())
+        move_ok = bool(self._active_move_failsafe)
+
+        methods: list[str] = []
+        if hotkey_ok:
+            methods.append("F10 키")
+        if corner_ok:
+            methods.append("화면 모서리로 커서 이동")
+        if move_ok:
+            methods.append("커서 크게 움직이기")
+
+        prefix = (
+            "매크로 실행 중 (단축키 F10 비활성) — "
+            if hotkey_failed
+            else "매크로 실행 중 — "
+        )
+        if methods:
+            body = f"{', '.join(methods)}, 또는 오른쪽 '비상 정지' 버튼으로 즉시 멈출 수 있어요."
         else:
-            self.panic_desc_lbl.setText(
-                "매크로 실행 중 — F10 키, 화면 모서리로 커서 이동, 커서 크게 움직이기, "
-                "또는 오른쪽 버튼으로 즉시 멈출 수 있어요."
-            )
+            body = "오른쪽 '비상 정지' 버튼으로 즉시 멈출 수 있어요."
+        self.panic_desc_lbl.setText(prefix + body)
 
     def _set_running_ui(self, running: bool):
+        if not running:
+            self._active_move_failsafe = False
         self.start_btn.setEnabled(not running and not self._killswitch_active)
         self.start_btn.setText("실행 중…" if running else "예약 · 시작   F9")
         self.stop_btn.setProperty("running", running)
@@ -1873,27 +1948,66 @@ class MacroWindow(QMainWindow):
         self.countdown_ring.set_progress(progress, ring_text)
 
     # ─── Global Hotkeys via pynput ───
+    @staticmethod
+    def _safe_emit(sig, *args):
+        """종료 중 Qt SignalBridge가 이미 파괴된 경우 RuntimeError를 안전하게 무시한다."""
+        try:
+            sig.emit(*args)
+        except RuntimeError:
+            pass
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.ActivationChange and not self.isActiveWindow():
+            with self._hotkey_lock:
+                self._f9_pressed = False
+        super().changeEvent(event)
+
     def _handle_hotkey_press(self, key):
         """pynput 백그라운드 스레드에서 호출되는 전역 단축키 콜백.
 
         Qt 이벤트 루프가 없는 pynput 스레드에서는 QTimer.singleShot이 실행되지 않으므로
         SignalBridge의 QueuedConnection 시그널로 메인 스레드에 전달한다.
-        특히 F10 비상 정지는 이벤트 루프를 기다리지 않고 즉시 macro_stop.set()을 호출한다.
+        특히 F10 비상 정지는 이벤트 루프를 기다리지 않고 즉시 정지 순번을 올리고 macro_stop.set()을 호출한다.
         """
         try:
             if key == keyboard.Key.f8:
                 pos = self.mouse.position
-                self.bridge.coord_locked_signal.emit(int(pos[0]), int(pos[1]))
-                self.bridge.log_signal.emit("[HOTKEY] F8: 좌표 고정됨", "system")
+                self._safe_emit(self.bridge.coord_locked_signal, int(pos[0]), int(pos[1]))
+                self._safe_emit(self.bridge.log_signal, "[HOTKEY] F8: 좌표 고정됨", "system")
             elif key == keyboard.Key.f9:
-                self.bridge.log_signal.emit("[HOTKEY] F9: 매크로 시작", "system")
-                self.bridge.hotkey_start_signal.emit()
+                with self._hotkey_lock:
+                    if self._f9_pressed:
+                        return
+                    self._f9_pressed = True
+                    req_stop_seq = self._stop_seq
+                self._safe_emit(self.bridge.log_signal, "[HOTKEY] F9: 매크로 시작", "system")
+                self._safe_emit(self.bridge.hotkey_start_signal, req_stop_seq)
             elif key == keyboard.Key.f10:
+                with self._hotkey_lock:
+                    self._stop_seq += 1
                 self.macro_stop.set()
-                self.bridge.log_signal.emit("[HOTKEY] F10: 긴급 정지", "system")
-                self.bridge.hotkey_stop_signal.emit()
+                self._safe_emit(self.bridge.log_signal, "[HOTKEY] F10: 긴급 정지", "system")
+                self._safe_emit(self.bridge.hotkey_stop_signal)
         except Exception as e:
-            self.bridge.log_signal.emit(f"[ERROR] Hotkey: {e}", "error")
+            self._safe_emit(self.bridge.log_signal, f"[ERROR] Hotkey: {e}", "error")
+
+    def _handle_hotkey_release(self, key):
+        """F9 키를 떼었을 때 반복 억제 상태를 해제한다."""
+        try:
+            if key == keyboard.Key.f9:
+                with self._hotkey_lock:
+                    self._f9_pressed = False
+        except Exception:
+            pass
+
+    def _on_hotkey_start(self, req_stop_seq: int) -> bool:
+        with self._hotkey_lock:
+            if req_stop_seq != self._stop_seq:
+                return False
+        return self._on_start(expected_stop_seq=req_stop_seq)
+
+    def _on_hotkey_stop(self):
+        self._on_stop(_increment_seq=False)
 
     def _report_hotkey_failure(self, reason: str = ""):
         self._hotkey_available = False
@@ -1920,15 +2034,28 @@ class MacroWindow(QMainWindow):
             if not self._is_macro_running():
                 self._update_status("단축키 비활성 (버튼·모서리 정지 사용)")
 
+    def _mark_hotkey_healthy(self):
+        was_unavailable = (
+            (not self._hotkey_available)
+            or self._hotkey_failure_reported
+            or (not self.hotkey_banner.isHidden())
+        )
+        self._hotkey_available = True
+        self._hotkey_failure_reported = False
+        self._hotkey_error_detail = ""
+        if was_unavailable:
+            self.hotkey_banner.hide()
+            self._update_sticky_bar_visibility()
+            self._refresh_panic_bar_text()
+            if not self._is_macro_running() and "단축키 비활성" in self.status_badge.text():
+                self._update_status("대기 중 (IDLE)")
+
     def _check_hotkey_listener_health(self) -> bool:
         if not self._hotkeys_enabled:
             return True
         listener = self.hotkey_listener
         if listener is None:
             self._report_hotkey_failure("리스너 시작 실패")
-            return False
-        if getattr(listener, "IS_TRUSTED", True) is False:
-            self._report_hotkey_failure("입력 모니터링/손쉬운 사용 권한 없음")
             return False
         try:
             alive = bool(listener.is_alive())
@@ -1938,11 +2065,41 @@ class MacroWindow(QMainWindow):
         if not alive:
             self._report_hotkey_failure("리스너 스레드가 예기치 않게 종료됨")
             return False
-        self._hotkey_available = True
+
+        elapsed = time.monotonic() - self._hotkey_started_at
+        in_grace = elapsed < self._hotkey_grace_seconds
+
+        # 리스너가 아직 초기화 중(_ready=False)이면 짧은 유예 기간 동안 성급히 실패 판정하지 않는다.
+        # (macOS에서 IS_TRUSTED는 스레드 _run()이 실행된 뒤에야 갱신된다.)
+        if getattr(listener, "_ready", True) is False:
+            if in_grace:
+                return True
+            if getattr(listener, "IS_TRUSTED", True) is False:
+                self._report_hotkey_failure("입력 모니터링/손쉬운 사용 권한 없음")
+                return False
+            self._report_hotkey_failure("리스너 초기화 지연")
+            return False
+
+        if getattr(listener, "IS_TRUSTED", True) is False:
+            self._report_hotkey_failure("입력 모니터링/손쉬운 사용 권한 없음")
+            return False
+
+        hook_inspected, hook_handle = _get_windows_hook_handle(listener)
+        if hook_inspected and not hook_handle:
+            # 실제 pynput Win32 리스너는 _mark_ready() 직후 SystemHook.__enter__()가
+            # SetWindowsHookExW를 호출하므로, 유예 기간 내에만 일시적 미등록을 허용한다.
+            if in_grace and hasattr(listener, "_message_loop"):
+                return True
+            self._report_hotkey_failure("Windows 키보드 훅 등록 실패")
+            return False
+
+        self._mark_hotkey_healthy()
         return True
 
     def _start_hotkey_listener(self):
         self._hotkeys_enabled = True
+        with self._hotkey_lock:
+            self._f9_pressed = False
         if self.hotkey_listener is not None:
             try:
                 self.hotkey_listener.stop()
@@ -1951,8 +2108,12 @@ class MacroWindow(QMainWindow):
             self.hotkey_listener = None
 
         self._hotkey_failure_reported = False
+        self._hotkey_started_at = time.monotonic()
         try:
-            self.hotkey_listener = keyboard.Listener(on_press=self._handle_hotkey_press)
+            self.hotkey_listener = keyboard.Listener(
+                on_press=self._handle_hotkey_press,
+                on_release=self._handle_hotkey_release,
+            )
             self.hotkey_listener.daemon = True
             self.hotkey_listener.start()
         except Exception as e:
@@ -1960,17 +2121,16 @@ class MacroWindow(QMainWindow):
             self._report_hotkey_failure(str(e))
             return
 
+        self._hotkey_available = True
         if not self._check_hotkey_listener_health():
             return
 
-        self.hotkey_banner.hide()
-        self._update_sticky_bar_visibility()
-        self._refresh_panic_bar_text()
-        if not self._is_macro_running() and "단축키 비활성" in self.status_badge.text():
-            self._update_status("대기 중 (IDLE)")
+        self._mark_hotkey_healthy()
         if self._start_timers:
-            # 비동기 훅 등록 실패(예: start() 직후 스레드 종료)를 빠르게 감지한다.
+            # 비동기 훅 등록 실패(Windows NULL 훅 / start() 직후 종료 / macOS 권한 갱신)를 빠르게 감지한다.
             QTimer.singleShot(300, self._check_hotkey_listener_health)
+            if self.hotkey_health_timer is not None and not self.hotkey_health_timer.isActive():
+                self.hotkey_health_timer.start(1000)
 
     # ─── Failsafe check helpers (worker-thread safe) ───
     def _check_worker_failsafe(self, corner_failsafe: bool, screen_rects) -> bool:
@@ -1983,7 +2143,7 @@ class MacroWindow(QMainWindow):
             return False
         if is_cursor_in_failsafe_corner(x, y, screen_rects):
             self.macro_stop.set()
-            self.bridge.failsafe_triggered_signal.emit(x, y)
+            self._safe_emit(self.bridge.failsafe_triggered_signal, x, y)
             return True
         return False
 
@@ -2002,7 +2162,7 @@ class MacroWindow(QMainWindow):
             return False
         if is_cursor_moved_away(cx, cy, anchor_x, anchor_y, CURSOR_MOVE_FAILSAFE_PX):
             self.macro_stop.set()
-            self.bridge.move_failsafe_triggered_signal.emit(cx, cy, int(anchor_x), int(anchor_y))
+            self._safe_emit(self.bridge.move_failsafe_triggered_signal, cx, cy, int(anchor_x), int(anchor_y))
             return True
         return False
 
@@ -2050,8 +2210,7 @@ class MacroWindow(QMainWindow):
             return False
         if x is not None and y is not None:
             self.mouse.position = (x, y)
-            time.sleep(0.005)
-            if self.macro_stop.is_set():
+            if self.macro_stop.wait(0.005):
                 return False
 
         btn = Button.left
@@ -2064,16 +2223,22 @@ class MacroWindow(QMainWindow):
             self.mouse.click(btn, 1)
 
         cx, cy = self.mouse.position
-        self.bridge.click_done_signal.emit(f"[딸깍] ({int(cx)}, {int(cy)}) 클릭 완료")
+        self._safe_emit(self.bridge.click_done_signal, f"[딸깍] ({int(cx)}, {int(cy)}) 클릭 완료")
         return True
 
     # ─── Start Macro ───
-    def _on_start(self) -> bool:
+    def _on_start(self, *, expected_stop_seq: int | None = None) -> bool:
         if self._update_installing or self._killswitch_active:
             return False
 
+        with self._hotkey_lock:
+            if expected_stop_seq is None:
+                expected_stop_seq = self._stop_seq
+            elif self._stop_seq != expected_stop_seq:
+                return False
+
         if self.macro_thread and self.macro_thread.is_alive():
-            self._on_stop()
+            self._on_stop(_increment_seq=False)
             # 이전 워커가 완전히 끝난 뒤에 플래그를 비워야 중복 클릭 레이스가 안 생겨요.
             self.macro_thread.join(timeout=self._worker_join_timeout)
             if self.macro_thread.is_alive():
@@ -2182,9 +2347,15 @@ class MacroWindow(QMainWindow):
         else:
             return False
 
-        self._run_seq = next_run_id
-        self.macro_stop.clear()
+        # join·검증 도중 F10 정지가 들어왔다면 macro_stop.clear()로 정지를 덮어쓰지 않고 즉시 중단한다.
+        with self._hotkey_lock:
+            if self._stop_seq != expected_stop_seq:
+                return False
+            self._run_seq = next_run_id
+            self.macro_stop.clear()
+
         self._failsafe_handled = False
+        self._active_move_failsafe = bool(tab_idx == 2 and tx is not None and ty is not None and stop_on_move)
         self.macro_thread = worker
         self._set_running_ui(True)
         self.macro_thread.start()
@@ -2195,7 +2366,10 @@ class MacroWindow(QMainWindow):
         logging.info('매크로 시작 - 절전 방지 활성화')
         return True
 
-    def _on_stop(self):
+    def _on_stop(self, *, _increment_seq: bool = True):
+        if _increment_seq:
+            with self._hotkey_lock:
+                self._stop_seq += 1
         self.macro_stop.set()
         self._update_status("중단됨 (STOPPED)")
         self._append_log("[STATUS] 매크로를 중단했어요.", "error")
@@ -2216,7 +2390,7 @@ class MacroWindow(QMainWindow):
             m = int((total % 3600) // 60)
             s = int(total % 60)
             logging.info(f'카운트다운 시작: {h}시간 {m}분 {s}초 (총 {total}초)')
-            self.bridge.status_signal.emit(f"카운트다운 {h}시간 {m}분 {s}초 대기 중...")
+            self._safe_emit(self.bridge.status_signal, f"카운트다운 {h}시간 {m}분 {s}초 대기 중...")
             start = time.time()
             target = start + total
 
@@ -2227,35 +2401,42 @@ class MacroWindow(QMainWindow):
                 if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
                     logging.info('카운트다운 사용자 중단')
                     return
-                remaining = max(0, target - time.time())
-                self.bridge.countdown_tick.emit(remaining, total)
-                time.sleep(update_interval)
+                remaining = max(0.0, target - time.time())
+                self._safe_emit(self.bridge.countdown_tick, remaining, total)
+                if self.macro_stop.wait(min(update_interval, remaining)):
+                    logging.info('카운트다운 사용자 중단')
+                    return
 
             if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
                 return
 
-            self.bridge.countdown_tick.emit(0, total)
+            self._safe_emit(self.bridge.countdown_tick, 0, total)
             logging.info('카운트다운 완료 - 클릭 실행')
             if not self._perform_click(click_type, tx, ty):
                 return
-            self.bridge.status_signal.emit("완료")
-            self.bridge.log_signal.emit("[완료] 카운트다운 클릭을 실행했어요.", "success")
-            self.bridge.feedback_signal.emit("success", "카운트다운 클릭을 완료했어요", "실행 기록은 로그 폴더에 자동 저장됐어요.")
-            self.bridge.reset_ring_signal.emit()
+            self._safe_emit(self.bridge.status_signal, "완료")
+            self._safe_emit(self.bridge.log_signal, "[완료] 카운트다운 클릭을 실행했어요.", "success")
+            self._safe_emit(
+                self.bridge.feedback_signal,
+                "success",
+                "카운트다운 클릭을 완료했어요",
+                "실행 기록은 로그 폴더에 자동 저장됐어요.",
+            )
+            self._safe_emit(self.bridge.reset_ring_signal)
         except Exception as e:
             logging.error(f'카운트다운 에러: {e}', exc_info=True)
-            self.bridge.log_signal.emit(f"[ERROR] {e}", "error")
-            self.bridge.status_signal.emit("오류 발생")
+            self._safe_emit(self.bridge.log_signal, f"[ERROR] {e}", "error")
+            self._safe_emit(self.bridge.status_signal, "오류 발생")
         finally:
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
-            self.bridge.release_sleep_signal.emit(run_id)
-            self.bridge.worker_finished_signal.emit(run_id)
+            self._safe_emit(self.bridge.release_sleep_signal, run_id)
+            self._safe_emit(self.bridge.worker_finished_signal, run_id)
 
     def _worker_scheduled(self, target_ts, click_type, tx, ty, corner_failsafe=False, screen_rects=(), *, run_id=None):
         try:
             dt_str = datetime.fromtimestamp(target_ts).strftime("%H:%M:%S.%f")[:-3]
             logging.info(f'예약 클릭 시작: {dt_str}')
-            self.bridge.status_signal.emit(f"예약 대기 중: {dt_str}")
+            self._safe_emit(self.bridge.status_signal, f"예약 대기 중: {dt_str}")
 
             while True:
                 if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
@@ -2266,7 +2447,9 @@ class MacroWindow(QMainWindow):
                 if remaining <= 0:
                     break
                 if remaining > 0.05:
-                    time.sleep(min(remaining - 0.02, 0.5))
+                    if self.macro_stop.wait(min(remaining - 0.02, 0.5)):
+                        logging.info('예약 클릭 사용자 중단')
+                        return
                 else:
                     while time.time() < target_ts:
                         if self.macro_stop.is_set():
@@ -2280,17 +2463,22 @@ class MacroWindow(QMainWindow):
             if not self._perform_click(click_type, tx, ty):
                 return
             actual = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-            self.bridge.status_signal.emit("완료")
-            self.bridge.log_signal.emit(f"[완료] 예약 클릭을 실행했어요 ({actual})", "success")
-            self.bridge.feedback_signal.emit("success", "예약 클릭을 완료했어요", f"{actual}에 클릭을 마쳤어요.")
+            self._safe_emit(self.bridge.status_signal, "완료")
+            self._safe_emit(self.bridge.log_signal, f"[완료] 예약 클릭을 실행했어요 ({actual})", "success")
+            self._safe_emit(
+                self.bridge.feedback_signal,
+                "success",
+                "예약 클릭을 완료했어요",
+                f"{actual}에 클릭을 마쳤어요.",
+            )
         except Exception as e:
             logging.error(f'예약 클릭 에러: {e}', exc_info=True)
-            self.bridge.log_signal.emit(f"[ERROR] {e}", "error")
-            self.bridge.status_signal.emit("오류 발생")
+            self._safe_emit(self.bridge.log_signal, f"[ERROR] {e}", "error")
+            self._safe_emit(self.bridge.status_signal, "오류 발생")
         finally:
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
-            self.bridge.release_sleep_signal.emit(run_id)
-            self.bridge.worker_finished_signal.emit(run_id)
+            self._safe_emit(self.bridge.release_sleep_signal, run_id)
+            self._safe_emit(self.bridge.worker_finished_signal, run_id)
 
     def _worker_interval(
         self,
@@ -2308,7 +2496,7 @@ class MacroWindow(QMainWindow):
         try:
             interval_s = interval_ms / 1000.0
             logging.info(f'반복 클릭 시작: 간격={interval_ms}ms, 횟수={"무한" if max_clicks == -1 else max_clicks}')
-            self.bridge.status_signal.emit(f"반복 클릭 중 (매 {interval_ms}ms)")
+            self._safe_emit(self.bridge.status_signal, f"반복 클릭 중 (매 {interval_ms}ms)")
             clicks = 0
             run_start = time.time()
             has_locked_anchor = False
@@ -2325,11 +2513,14 @@ class MacroWindow(QMainWindow):
                 # ── 폭주 방지 안전 상한 ── 무한 모드에서도 강제 정지한다.
                 if clicks >= MAX_TOTAL_CLICKS:
                     logging.warning(f'반복 클릭 안전 상한 도달: {clicks}회')
-                    self.bridge.status_signal.emit("완료")
-                    self.bridge.log_signal.emit(
-                        f"[완료] 안전 상한({MAX_TOTAL_CLICKS}회)에 도달해 자동 정지했어요.", "warning"
+                    self._safe_emit(self.bridge.status_signal, "완료")
+                    self._safe_emit(
+                        self.bridge.log_signal,
+                        f"[완료] 안전 상한({MAX_TOTAL_CLICKS}회)에 도달해 자동 정지했어요.",
+                        "warning",
                     )
-                    self.bridge.feedback_signal.emit(
+                    self._safe_emit(
+                        self.bridge.feedback_signal,
                         "warning",
                         "안전 상한에 도달해 자동 정지했어요",
                         f"최대 클릭 횟수({MAX_TOTAL_CLICKS:,}회)에 도달해 안전하게 멈췄어요.",
@@ -2337,11 +2528,14 @@ class MacroWindow(QMainWindow):
                     return
                 if time.time() - run_start >= MAX_RUNTIME_SECONDS:
                     logging.warning(f'반복 클릭 최대 실행시간 도달: {clicks}회')
-                    self.bridge.status_signal.emit("완료")
-                    self.bridge.log_signal.emit(
-                        f"[완료] 최대 실행시간({MAX_RUNTIME_SECONDS // 60}분)에 도달해 자동 정지했어요.", "warning"
+                    self._safe_emit(self.bridge.status_signal, "완료")
+                    self._safe_emit(
+                        self.bridge.log_signal,
+                        f"[완료] 최대 실행시간({MAX_RUNTIME_SECONDS // 60}분)에 도달해 자동 정지했어요.",
+                        "warning",
                     )
-                    self.bridge.feedback_signal.emit(
+                    self._safe_emit(
+                        self.bridge.feedback_signal,
                         "warning",
                         "최대 실행시간에 도달해 자동 정지했어요",
                         f"최대 실행시간({MAX_RUNTIME_SECONDS // 60}분)이 지나 안전하게 멈췄어요.",
@@ -2353,28 +2547,37 @@ class MacroWindow(QMainWindow):
                 if tx is not None and ty is not None:
                     has_locked_anchor = True
                 clicks += 1
-                self.bridge.interval_count_signal.emit(clicks, max_clicks)
+                self._safe_emit(self.bridge.interval_count_signal, clicks, max_clicks)
 
                 sleep_start = time.time()
-                while time.time() - sleep_start < interval_s:
+                while True:
                     if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
                         return
                     if has_locked_anchor and self._check_cursor_move_failsafe(stop_on_move, tx, ty):
                         return
-                    time.sleep(0.01)
+                    rem = interval_s - (time.time() - sleep_start)
+                    if rem <= 0:
+                        break
+                    if self.macro_stop.wait(min(0.01, rem)):
+                        return
 
-            self.bridge.status_signal.emit("완료")
-            self.bridge.log_signal.emit(f"[완료] 반복 클릭을 끝냈어요 ({clicks}회)", "success")
-            self.bridge.feedback_signal.emit("success", "반복 클릭을 완료했어요", f"총 {clicks:,}회 클릭을 마쳤어요.")
+            self._safe_emit(self.bridge.status_signal, "완료")
+            self._safe_emit(self.bridge.log_signal, f"[완료] 반복 클릭을 끝냈어요 ({clicks}회)", "success")
+            self._safe_emit(
+                self.bridge.feedback_signal,
+                "success",
+                "반복 클릭을 완료했어요",
+                f"총 {clicks:,}회 클릭을 마쳤어요.",
+            )
             logging.info(f'반복 클릭 완료: {clicks}회')
         except Exception as e:
             logging.error(f'반복 클릭 에러: {e}', exc_info=True)
-            self.bridge.log_signal.emit(f"[ERROR] {e}", "error")
-            self.bridge.status_signal.emit("오류 발생")
+            self._safe_emit(self.bridge.log_signal, f"[ERROR] {e}", "error")
+            self._safe_emit(self.bridge.status_signal, "오류 발생")
         finally:
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
-            self.bridge.release_sleep_signal.emit(run_id)
-            self.bridge.worker_finished_signal.emit(run_id)
+            self._safe_emit(self.bridge.release_sleep_signal, run_id)
+            self._safe_emit(self.bridge.worker_finished_signal, run_id)
 
     def closeEvent(self, event):
         if (
@@ -2396,6 +2599,8 @@ class MacroWindow(QMainWindow):
                 event.ignore()
                 return
 
+        with self._hotkey_lock:
+            self._f9_pressed = False
         self.macro_stop.set()
         self._release_sleep()
         if getattr(self, 'hotkey_health_timer', None) is not None:
@@ -2411,6 +2616,7 @@ class MacroWindow(QMainWindow):
 
 def main():
     log_path = setup_logging()
+    instance_server = None
 
     try:
         app = QApplication(sys.argv)
@@ -2440,18 +2646,42 @@ def main():
         palette.setColor(QPalette.PlaceholderText, QColor(SUBTLE))
         app.setPalette(palette)
 
-        window = MacroWindow()
-        instance_server = InstanceServer(lambda _msg: window.bring_to_front(), parent=window)
+        # 단일 인스턴스 뮤텍스/서버를 MacroWindow 생성 전에 먼저 선점한다.
+        # (기존 창이 응답 없는 상태일 때 새 단축키 리스너·업데이트 복구가 생성되는 것을 방지)
+        window_holder: list[MacroWindow | None] = [None]
+        instance_server = InstanceServer(
+            lambda _msg: window_holder[0].bring_to_front() if window_holder[0] is not None else None,
+            parent=app,
+        )
         if not instance_server.is_listening and getattr(instance_server, "already_locked", False):
-            already_running()
-            logging.info('동시 실행 감지로 기존 인스턴스를 활성화하고 종료합니다.')
+            if already_running(retries=1):
+                logging.info('동시 실행 감지로 기존 인스턴스를 활성화하고 종료합니다.')
+            else:
+                logging.warning('기존 인스턴스가 응답하지 않아 안내 후 종료합니다.')
+                box = QMessageBox()
+                box.setIcon(QMessageBox.Information)
+                box.setWindowTitle("싹싹김치 매크로")
+                box.setTextFormat(Qt.PlainText)
+                box.setText(
+                    "싹싹김치 매크로가 이미 실행 중이지만 응답하지 않고 있어요.\n"
+                    "기존 창을 닫거나 작업 관리자에서 종료한 뒤 다시 실행해 주세요."
+                )
+                box.exec()
             sys.exit(0)
+
         app.aboutToQuit.connect(instance_server.close)
+        window = MacroWindow()
+        window_holder[0] = window
         window.show()
         # 전체 절대경로(민감정보)는 기록하지 않고 파일명만 남긴다.
         logging.info(f'로그 파일: {os.path.basename(log_path)}')
         sys.exit(app.exec())
     except Exception as e:
+        if instance_server is not None:
+            try:
+                instance_server.close()
+            except Exception:
+                pass
         logging.critical(f'치명적 에러: {e}', exc_info=True)
         allow_sleep()
         raise
