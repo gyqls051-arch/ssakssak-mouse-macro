@@ -20,6 +20,8 @@ jobs:
       SSAK_SIGN_THUMBPRINT: ${{ vars.SSAK_SIGN_THUMBPRINT }}
       SSAK_SIGN_TIMESTAMP: ${{ vars.SSAK_SIGN_TIMESTAMP }}
       SSAK_RELEASE_BUILD: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      QT_QPA_PLATFORM: "offscreen"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -28,17 +30,27 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Verify tag matches APP_VERSION
+      - name: Verify tag matches APP_VERSION and version_info.txt
+        id: ver
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}" -replace '^v',''
+          if ($tag -notmatch '^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}$') {
+            throw "release tag must match vX.Y.Z: ${{ github.ref_name }}"
+          }
           $app = (Select-String -Path app.py -Pattern 'APP_VERSION = "([^"]+)"').Matches.Groups[1].Value
           if ($tag -ne $app) { throw "version mismatch: tag=$tag app.py=$app" }
+          $vinfo = (Select-String -Path version_info.txt -Pattern "StringStruct\('ProductVersion','([^']+)'\)").Matches.Groups[1].Value
+          if ($tag -ne $vinfo) { throw "version mismatch: tag=$tag version_info.txt=$vinfo" }
+          "version=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Install dependencies
+      - name: Install pinned build and test dependencies
         run: |
-          python -m pip install --upgrade pip pyinstaller
-          pip install -r requirements.txt
+          python -m pip install --upgrade "pip>=24,<26"
+          pip install -r requirements-build.txt
+
+      - name: Run unit tests
+        run: pytest -o cache_dir="${{ runner.temp }}/pytest_macro"
 
       - name: Build exe
         run: pyinstaller --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "fonts;fonts" app.py
@@ -48,28 +60,43 @@ jobs:
           SSAK_SIGN_PFX: ${{ secrets.SSAK_SIGN_PFX }}
           SSAK_SIGN_PASSWORD: ${{ secrets.SSAK_SIGN_PASSWORD }}
         shell: pwsh
-        run: ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe" -Product "SsakSsak Macro" -Version "1.0.1"
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe" -Product "SsakSsak Macro" -Version $ver
+
+      - name: Generate SHA256SUMS.txt
+        id: hash
+        shell: pwsh
+        run: |
+          $sha = (Get-FileHash -LiteralPath "dist/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  SsakSsakMacro.exe" | Set-Content -LiteralPath "SHA256SUMS.txt" -Encoding ascii
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}" -replace '^v',''
+          $ver = "${{ steps.ver.outputs.version }}"
           gh release create "${{ github.ref_name }}" `
             --repo ${{ github.repository }} `
             --title "싹싹김치 마우스 매크로 v$ver" `
             --generate-notes `
             "dist/SsakSsakMacro.exe" `
+            "SHA256SUMS.txt" `
+            "THIRD_PARTY_LICENSES.md" `
             "LICENSE" `
             "README.md"
 
       - name: Bump version.json for auto-update
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}" -replace '^v',''
+          $ver = "${{ steps.ver.outputs.version }}"
+          $sha = "${{ steps.hash.outputs.sha256 }}"
           $j = Get-Content version.json -Raw | ConvertFrom-Json
           $j.latest_version = $ver
+          $j | Add-Member -NotePropertyName release_tag -NotePropertyValue "v$ver" -Force
+          $j | Add-Member -NotePropertyName sha256 -NotePropertyValue $sha -Force
           $j | ConvertTo-Json -Depth 5 | Set-Content version.json -Encoding utf8
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
