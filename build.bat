@@ -1,36 +1,70 @@
 @echo off
+setlocal
 title SsakSsak Macro - EXE Builder
-cls
+cd /d "%~dp0"
+
+set "VENV_DIR=%~dp0.venv"
+set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
+set "VENV_PYINSTALLER=%VENV_DIR%\Scripts\pyinstaller.exe"
 
 echo ====================================================================
 echo      SSAKSSAK HIGH-PRECISION MOUSE MACRO - Standalone EXE Builder
 echo ====================================================================
 echo.
-echo [1/3] Checking and installing PyInstaller...
-python -m pip install --upgrade pip pyinstaller
+
+if not exist "%VENV_PY%" (
+    echo [1/4] Creating local virtual environment in .venv ...
+    python -m venv "%VENV_DIR%"
+    if errorlevel 1 (
+        echo [ERROR] Failed to create local .venv. Ensure Python 3.12+ is installed.
+        goto end
+    )
+) else (
+    echo [1/4] Reusing local virtual environment: .venv
+)
 
 echo.
-echo [2/3] Compiling application...
-echo Resources (Pretendard fonts) will be embedded inside the EXE.
+echo [2/4] Installing pinned build dependencies into .venv ...
+"%VENV_PY%" -m pip install --upgrade "pip>=24,<26"
+if errorlevel 1 (
+    echo [ERROR] Failed to upgrade pip inside .venv.
+    goto end
+)
+"%VENV_PY%" -m pip install -r requirements-build.txt
+if errorlevel 1 (
+    echo [ERROR] Failed to install requirements-build.txt inside .venv.
+    goto end
+)
+
 echo.
+echo [3/4] Running unit tests inside .venv ...
+set "PYTHONDONTWRITEBYTECODE=1"
+set "QT_QPA_PLATFORM=offscreen"
+"%VENV_PY%" -m pytest -o cache_dir="%TEMP%\pytest_macro"
+if errorlevel 1 (
+    echo [ERROR] Unit tests failed. Aborting build.
+    goto end
+)
 
-:: Compile with --windowed for clean headless execution
-pyinstaller --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "fonts;fonts" app.py
-
-if %ERRORLEVEL% NEQ 0 (
+echo.
+echo [4/4] Compiling standalone executable ...
+echo Resources (Pretendard fonts and brand icons) will be embedded inside the EXE.
+echo.
+"%VENV_PYINSTALLER%" --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "fonts;fonts" app.py
+if errorlevel 1 (
     echo.
     echo [ERROR] Compilation failed.
     goto end
 )
 
 echo.
-echo [3/3] Compilation completed successfully!
 echo ====================================================================
 echo  Standalone EXE is located at:
 echo  %~dp0dist\SsakSsakMacro.exe
 echo.
-echo  You can copy this EXE file anywhere and run it independently.
+echo  Global Python was NOT modified (.venv only).
 echo ====================================================================
 
 :end
+endlocal
 pause

@@ -1,0 +1,92 @@
+# Third-Party Licenses (제3자 오픈소스 라이선스 고지)
+
+**싹싹김치 마우스 매크로 (SsakSsak Macro)** 본체는 [싹싹김치 프리웨어 라이선스](LICENSE)에 따라 배포됩니다.  
+배포 실행 파일(`SsakSsakMacro.exe` / `SsakSsakMacro.app`) 및 저장소에는 아래 제3자 오픈소스 구성요소가 포함되거나 빌드 도구로 사용되며, 각 구성요소에는 해당 오픈소스 라이선스가 적용됩니다. 제3자 라이선스가 프리웨어 라이선스와 충돌하는 경우 해당 구성요소에는 제3자 라이선스가 우선합니다.
+
+---
+
+## 1. Python 런타임 및 표준 라이브러리
+
+- **라이선스**: Python Software Foundation License 2.0 (`PSF-2.0`)
+- **저작권**: Copyright (c) Python Software Foundation
+- **출처**: https://www.python.org/
+- **라이선스 전문**: https://docs.python.org/3/license.html
+- **포함 방식**: PyInstaller 빌드 시 Python 인터프리터 및 표준 라이브러리가 실행 파일 번들에 포함됩니다.
+
+---
+
+## 2. PySide6 & shiboken6 (Qt for Python / Qt 6)
+
+- **라이선스**: GNU Lesser General Public License v3.0 (`LGPL-3.0-only`)
+  - *참고*: Qt 6 / PySide6 / shiboken6에는 별도의 Qt 예외 조항(Qt Exception)이 적용되지 않으며, 표준 LGPL-3.0 조건이 그대로 적용됩니다.
+- **저작권**: Copyright (c) The Qt Company Ltd. and other contributors
+- **출처**: https://www.qt.io/qt-for-python
+- **소스 코드**: https://code.qt.io/cgit/pyside/pyside-setup.git/
+- **라이선스 전문**: https://www.gnu.org/licenses/lgpl-3.0.html
+- **번들 방식 (`--onefile` vs `--onedir`) 및 사용자 교체 권리 (LGPL-3.0 제4조)**:
+  - 현재 배포되는 단일 실행 파일(`SsakSsakMacro.exe`, `SsakSsakMacro.app`)은 **PyInstaller `--onefile`** 모드로 패키징되어 있습니다.
+  - `--onedir` 배포와 달리 `--onefile` 단일 실행 파일은 내부 `.pyd`/`.dll`/`.so` 파일이 실행 파일 아카이브 안에 압축되어 있어, 설치 폴더에서 DLL 파일을 직접 덮어쓰는 방식으로는 라이브러리를 교체할 수 없습니다.
+  - 대신 LGPL-3.0에 따른 라이브러리 교체 권리를 행사하려면 아래 두 가지 방법을 사용할 수 있습니다:
+    1. **소스에서 직접 실행**: 공식 저장소의 `app.py`와 `requirements.txt`를 사용해 원하는 호환 버전의 `PySide6`/`shiboken6`를 설치한 가상환경에서 `python app.py`로 실행
+    2. **원하는 라이브러리로 재빌드 (`--onedir` 또는 `--onefile`)**: 가상환경에 호환 버전의 `PySide6`/`shiboken6`를 설치한 뒤 `build.bat`/`build_mac.sh` 또는 `pyinstaller --onedir ... app.py`로 재빌드 (`--onedir`로 빌드하면 `_internal/` 폴더 내 `.pyd`/`.dll` 파일을 직접 교체할 수 있습니다)
+
+---
+
+## 3. pynput
+
+- **라이선스**: GNU Lesser General Public License v3.0 (`LGPL-3.0-only`)
+- **저작권**: Copyright (c) Moses Palmér
+- **출처**: https://github.com/moses-palmer/pynput
+- **라이선스 전문**: https://www.gnu.org/licenses/lgpl-3.0.html
+- **용도**: 전역 단축키(`F8`/`F9`/`F10`) 감지 및 마우스 위치 조회·클릭 제어
+- **번들 방식 및 교체 권리**: `PySide6`와 마찬가지로 `--onefile` 단일 실행 파일 안에 번들됩니다. 호환 버전으로 교체하려면 소스 실행(`python app.py`) 또는 재빌드(`--onedir`/`--onefile`)를 통해 교체할 수 있습니다.
+
+---
+
+## 4. Pretendard (번들 폰트)
+
+- **라이선스**: SIL Open Font License 1.1 (`OFL-1.1`)
+- **저작권**: Copyright (c) 2021 Kil Hyung-jin (orioncactus)
+- **출처**: https://github.com/orioncactus/pretendard
+- **라이선스 전문**: https://scripts.sil.org/OFL
+- **포함 파일**: `fonts/Pretendard-Regular.ttf`, `Pretendard-Medium.ttf`, `Pretendard-SemiBold.ttf`, `Pretendard-Bold.ttf`, `Pretendard-Black.ttf`
+- **고지**: 본 폰트는 SIL Open Font License 1.1 조건에 따라 앱 UI 표시 용도로 번들되며, 폰트 파일 자체의 단독 유료 판매는 금지됩니다.
+
+---
+
+## 5. PyInstaller
+
+- **라이선스**: GNU General Public License v2.0 or later WITH PyInstaller Bootloader Exception (`GPL-2.0-or-later WITH Bootloader-exception`)
+- **저작권**: Copyright (c) PyInstaller Development Team
+- **출처**: https://pyinstaller.org/
+- **라이선스 전문**: https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt
+- **용도**: Python 애플리케이션 패키징 도구 및 실행 파일 부트로더
+- **고지**: 배포 실행 파일에는 PyInstaller 전체가 아니라 부트로더만 포함됩니다. PyInstaller의 명시적 부트로더 예외 조항에 따라, 부트로더를 사용해 빌드한 실행 파일에는 GPL 라이선스가 전파되지 않습니다.
+
+---
+
+## 6. Lucide Icons / Feather Icons (앱 아이콘 자산)
+
+- **라이선스**: ISC License (Lucide Icons) / MIT License (Feather Icons 파생 아이콘)
+- **저작권**: Copyright (c) Lucide Icons and Contributors / Copyright (c) 2013-present Cole Bemis
+- **출처**: https://lucide.dev/
+- **전문 위치**: [assets/brand/LUCIDE-LICENSE.txt](assets/brand/LUCIDE-LICENSE.txt)
+
+---
+
+## 요약 표
+
+| 구성요소 | 라이선스 | 포함/사용 방식 | LGPL 교체 방법 |
+|---|---|---|---|
+| Python | PSF-2.0 | 런타임 번들 | 해당 없음 |
+| PySide6 / shiboken6 | LGPL-3.0-only | `--onefile` 내부 동적 라이브러리 번들 | 소스 실행 또는 `--onedir`/`--onefile` 재빌드 |
+| pynput | LGPL-3.0-only | `--onefile` 내부 모듈 번들 | 소스 실행 또는 `--onedir`/`--onefile` 재빌드 |
+| Pretendard | SIL OFL-1.1 | `fonts/*.ttf` 리소스 번들 | 해당 없음 |
+| PyInstaller | GPL-2.0-or-later + Bootloader Exception | 빌드 도구 / 부트로더 | 해당 없음 (예외 적용) |
+| Lucide / Feather | ISC / MIT | `assets/brand/` 아이콘 | 해당 없음 |
+
+---
+
+## 라이선스 문의
+
+제3자 라이선스 고지 또는 준수와 관련해 보완이 필요한 사항이 있으면 공식 GitHub 저장소의 [Issues](https://github.com/gyqls051-arch/ssakssak-mouse-macro/issues)로 알려 주세요.
