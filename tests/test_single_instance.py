@@ -157,3 +157,59 @@ def test_duplicate_instance_server_prevented_on_windows(qapp):
         assert s3.is_listening is True
     finally:
         s3.close()
+
+
+def test_minor3_main_checks_mutex_before_window_and_warns_when_unresponsive(qapp, monkeypatch):
+    """기존 창이 응답하지 않아 already_running()=False지만 뮤텍스 선점 시 MacroWindow 생성 전 안내 후 종료한다."""
+    import pytest
+    import app as macro_app
+
+    class LockedServer:
+        def __init__(self, on_message, parent=None):
+            self.on_message = on_message
+            self.parent = parent
+            self.is_listening = False
+            self.already_locked = True
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    msg_calls = []
+
+    class SpyMessageBox:
+        Information = macro_app.QMessageBox.Information
+
+        def setIcon(self, icon):
+            self.icon = icon
+
+        def setWindowTitle(self, title):
+            self.title = title
+
+        def setTextFormat(self, fmt):
+            self.fmt = fmt
+
+        def setText(self, text):
+            self.text = text
+
+        def exec(self):
+            msg_calls.append((self.title, self.text, self.fmt))
+            return 0
+
+    window_ctor = MagicMock()
+    monkeypatch.setattr(macro_app, "setup_logging", lambda: "macro_log.txt")
+    monkeypatch.setattr(macro_app, "QApplication", lambda _argv: qapp)
+    monkeypatch.setattr(macro_app, "already_running", lambda **_kwargs: False)
+    monkeypatch.setattr(macro_app, "load_app_fonts", lambda: False)
+    monkeypatch.setattr(macro_app, "InstanceServer", LockedServer)
+    monkeypatch.setattr(macro_app, "MacroWindow", window_ctor)
+    monkeypatch.setattr(macro_app, "QMessageBox", SpyMessageBox)
+
+    with pytest.raises(SystemExit) as exc_info:
+        macro_app.main()
+
+    assert exc_info.value.code == 0
+    window_ctor.assert_not_called()
+    assert len(msg_calls) == 1
+    assert "응답하지" in msg_calls[0][1]
+    assert msg_calls[0][2] == macro_app.Qt.PlainText
