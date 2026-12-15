@@ -56,13 +56,26 @@ jobs:
         run: pyinstaller --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "fonts;fonts" app.py
 
       - name: Sign and verify update executable
+        id: sign
         env:
           SSAK_SIGN_PFX: ${{ secrets.SSAK_SIGN_PFX }}
           SSAK_SIGN_PASSWORD: ${{ secrets.SSAK_SIGN_PASSWORD }}
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
-          ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe" -Product "SsakSsak Macro" -Version $ver
+          $configuredSignVars = @(
+            $env:SSAK_SIGN_THUMBPRINT,
+            $env:SSAK_SIGN_TIMESTAMP,
+            $env:SSAK_SIGN_PFX,
+            $env:SSAK_SIGN_PASSWORD
+          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          if (@($configuredSignVars).Count -eq 0) {
+            Write-Output "::warning::Code-signing secrets/vars (SSAK_SIGN_PFX, SSAK_SIGN_PASSWORD, SSAK_SIGN_THUMBPRINT, SSAK_SIGN_TIMESTAMP) are not configured; skipping Authenticode signing and publishing unsigned manual-update build."
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe" -Product "SsakSsak Macro" -Version $ver
+            "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
 
       - name: Generate SHA256SUMS.txt
         id: hash
@@ -78,15 +91,30 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
-          gh release create "${{ github.ref_name }}" `
-            --repo ${{ github.repository }} `
-            --title "싹싹김치 마우스 매크로 v$ver" `
-            --generate-notes `
-            "dist/SsakSsakMacro.exe" `
-            "SHA256SUMS.txt" `
-            "THIRD_PARTY_LICENSES.md" `
-            "LICENSE" `
+          $signed = "${{ steps.sign.outputs.signed }}"
+          $argsList = @(
+            "release", "create", "${{ github.ref_name }}",
+            "--repo", "${{ github.repository }}",
+            "--title", "싹싹김치 마우스 매크로 v$ver",
+            "--generate-notes"
+          )
+          if ($signed -ne "true") {
+            $unsignedNotice = @(
+              '> **미서명 Windows 수동 설치판 안내**',
+              '> - 이 빌드는 코드 서명이 적용되지 않은 무료 미서명 배포본입니다. 처음 실행 시 **Windows SmartScreen** 경고가 표시될 수 있으며, `추가 정보` → `실행`으로 진행하거나 함께 첨부된 `SHA256SUMS.txt`로 파일 무결성을 대조해 주세요.',
+              '> - 자동 업데이트는 디지털 서명 검증 정책을 유지하므로, 미서명 빌드에서는 앱 내 자동 설치 대신 공식 릴리스 페이지에서 직접 다운로드하여 수동 업데이트해 주세요.'
+            ) -join "`n"
+            $argsList += @("--notes", $unsignedNotice)
+          }
+          $argsList += @(
+            "dist/SsakSsakMacro.exe",
+            "SHA256SUMS.txt",
+            "THIRD_PARTY_LICENSES.md",
+            "LICENSE",
             "README.md"
+          )
+          & gh @argsList
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
 
       - name: Bump version.json for auto-update
         shell: pwsh

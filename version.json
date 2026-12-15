@@ -1,8 +1,9 @@
 {
-  "latest_version": "1.0.1",
+  "latest_version": "1.0.2",
   "min_supported_version": "1.0.0",
   "killswitch": false,
   "killswitch_message": "",
   "download_url": "https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest",
-  "release_notes": ""
+  "release_tag": "v1.0.2",
+  "release_notes": "F9/F10 스레드·키 반복 버그 수정, 물리 픽셀 모서리 정지, Win32 ctypes 누수 차단, 훅 감시·동적 패닉 바 및 공용 v1.1.0 수동 업데이트 안내"
 }
