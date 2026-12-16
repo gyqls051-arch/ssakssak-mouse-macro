@@ -50,7 +50,7 @@ echo.
 echo [4/4] Compiling standalone executable ...
 echo Resources (Pretendard fonts and brand icons) will be embedded inside the EXE.
 echo.
-"%VENV_PYINSTALLER%" --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "fonts;fonts" app.py
+"%VENV_PYINSTALLER%" --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "assets/promo;assets/promo" --add-data "assets/ui;assets/ui" --add-data "fonts;fonts" app.py
 if errorlevel 1 (
     echo.
     echo [ERROR] Compilation failed.

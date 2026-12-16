@@ -73,10 +73,10 @@ def test_max_runtime_seconds_stops_infinite_worker(make_window, monkeypatch, qap
     now = [1000.0]
 
     def fake_time():
-        now[0] += 3.0
+        now[0] += 1.0
         return now[0]
 
-    monkeypatch.setattr(macro_app.time, "time", fake_time)
+    monkeypatch.setattr(macro_app, "_steady_now", fake_time)
     win.macro_stop.clear()
     win._worker_interval(10, -1, "왼쪽 클릭", None, None, corner_failsafe=False, screen_rects=())
     qapp.processEvents()

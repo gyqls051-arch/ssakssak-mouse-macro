@@ -1,20 +1,25 @@
 """
-싹싹김치 매크로 (SsakSsak Macro)
+싹싹매크로 (SsakSsak Macro)
 Native PySide6 Desktop Application — Windows / macOS
 
-UI: 싹싹김치 디자인 시스템 (라이트 카드-온-그레이, 플랫, Pretendard, 김치 주황 #E85D2C).
+UI: 색 · 글꼴 · 부품은 ui_kit.py 에 있고, 이 파일은 화면 구성과 매크로 동작을 맡는다.
 
 macOS 참고: pynput 전역 단축키/마우스 제어는 시스템 설정 > 개인정보 보호 및 보안에서
 '손쉬운 사용'과 '입력 모니터링' 권한을 앱(또는 터미널/Python)에 허용해야 동작한다.
 """
 import html
+import json
 import sys
 import os
+import stat
+import tempfile
 import time
 import logging
 import threading
 import subprocess
+from pathlib import Path
 from logging.handlers import RotatingFileHandler
+from collections import deque
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -27,67 +32,62 @@ if IS_WINDOWS:
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QSpinBox, QComboBox, QTabWidget,
-    QRadioButton, QCheckBox, QTextEdit, QDateTimeEdit,
-    QFrame, QSlider, QScrollArea, QSizePolicy, QMessageBox
+    QLabel, QPushButton, QSpinBox, QComboBox, QButtonGroup,
+    QRadioButton, QTextEdit, QDateTimeEdit,
+    QFrame, QSlider, QScrollArea, QSizePolicy, QSpacerItem
 )
-from PySide6.QtCore import Qt, QEvent, QTimer, Signal, QObject, QDateTime, QSize, QRectF, QUrl
+from PySide6.QtCore import Qt, QEvent, QTimer, Signal, QObject, QDateTime, QTime, QRect, QRectF, QUrl
 from PySide6.QtGui import (
-    QIcon, QFont, QFontDatabase, QColor, QPalette,
-    QPainter, QPen, QDesktopServices, QGuiApplication
+    QColor, QPainter, QPainterPath, QPixmap, QDesktopServices, QGuiApplication
 )
 
 from pynput import keyboard
 from pynput.mouse import Button, Controller as MouseController
 
 
-# ─── SsakSsak Design System — tokens ───
-ACCENT          = "#e85d2c"   # 김치 주황 (primary)
-ACCENT_HOVER    = "#d9521f"
-ACCENT_PRESSED  = "#c2481b"
-ACCENT_SOFT     = "#fdeee5"
-BG              = "#f4f5f7"    # 페이지 배경
-BG_2            = "#fafbfc"    # inset surfaces
-CARD            = "#ffffff"
-BORDER          = "#e5e7eb"
-BORDER_STRONG   = "#d1d5db"
-TEXT            = "#111827"
-TEXT_2          = "#1f2328"
-MUTED           = "#6b7280"
-SUBTLE          = "#9ca3af"
-SUCCESS         = "#059669"
-SUCCESS_SOFT    = "#ecfdf5"
-DANGER          = "#dc2626"
-DANGER_HOVER    = "#b91c1c"
-DANGER_SOFT     = "#fef2f2"
-WARNING         = "#d97706"
-WARNING_SOFT    = "#fffbeb"
-INFO            = "#2f6feb"
-INFO_SOFT       = "#eff6ff"
-DISABLED_BG     = "#d6dbe4"
+from ui_kit import (
+    BANNER_FALLBACK, BANNER_FALLBACK_INK, EdgeGrips, HeaderBar, HeroText, KeyboardFocusMixin,
+    MessageBox, PageStack, PictureLabel, RunProgress, Theme, ThemedIconButton, ToggleSwitch,
+    app_icon, build_stylesheet, load_app_fonts, make_palette, plain_label, resource_path,
+    row_layout, rule_line, set_property, soften_window_frame, system_theme, ui_font,
+)
+
+APP_NAME = "싹싹매크로"
+# 작업 표시줄이 파이썬이 아닌 이 앱으로 묶고 이 앱의 그림을 쓰게 하는 이름. 바꾸면 고정해 둔 아이콘이 끊긴다.
+APP_USER_MODEL_ID = "SsakKimchi.MouseMacro"
+MODE_NAMES = ("카운트다운", "시간 지정", "반복 클릭")
 
 # ─── 버전 / 자동 업데이트 ───
 # 배포 시 APP_VERSION 과 릴리스 태그를 맞출 것 (CI 가 tag==APP_VERSION 검증).
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 UPDATE_REPO = "ssakssak-mouse-macro"
 # 이 앱의 공개 저장소 루트에 둔 version.json. CI 가 태그 릴리스 때 자동 갱신한다.
 VERSION_INFO_URL = f"https://raw.githubusercontent.com/gyqls051-arch/{UPDATE_REPO}/main/version.json"
-OFFCUT_PROMO_URL = "https://www.offcut.dev/?utm_source=ssakssak_macro&utm_medium=app_banner"
+OFFCUT_PROMO_URL = "https://www.offcut.dev/"
+OFFCUT_BANNER_REL_PATH = os.path.join("assets", "promo", "banner.png")
+OFFCUT_BANNER_ALT_TEXT = "광고: OFFCUT — 프리미어 프로 AI 컷편집·자막 플러그인 (https://www.offcut.dev/)"
+OFFCUT_BANNER_BG = "#001eff"
+OFFCUT_BANNER_ASPECT = 1680.0 / 200.0
+OFFCUT_BANNER_MIN_H = 44
+OFFCUT_BANNER_MAX_H = 62
 
-from ssak_update import check_for_update, _is_safe_http_url
+from ssak_update import (
+    SNOOZE_DAYS,
+    UpdateAlertPrefs,
+    check_for_update,
+    clear_alert_suppression,
+    format_update_notice,
+    load_alert_prefs,
+    save_alert_prefs,
+    set_auto_check_enabled,
+    should_auto_check,
+    should_show_update_alert,
+    skip_update_version,
+    snooze_update_alerts,
+    _is_safe_http_url,
+)
 from ssak_installer import Client as UpdateClient, Config as UpdateConfig
 from single_instance import InstanceServer, already_running
-
-# 플랫폼별 폴백 폰트 (Pretendard 번들 로드 실패 시)
-if IS_MACOS:
-    FALLBACK_SANS = "Apple SD Gothic Neo"
-    MONO_FAMILY = "Menlo"
-else:
-    FALLBACK_SANS = "Malgun Gothic"
-    MONO_FAMILY = "Consolas"
-
-FONT_SANS = f"'Pretendard', '{FALLBACK_SANS}', 'Segoe UI', sans-serif"
-FONT_MONO = f"'{MONO_FAMILY}', 'D2Coding', monospace"
 
 
 # ─── Safety limits (폭주 클릭 / 비상 정지) ───
@@ -100,6 +100,32 @@ MAX_TOTAL_CLICKS = 1_000_000         # 최대 총 클릭 횟수
 CORNER_FAILSAFE_MARGIN_PX = 2
 # 고정 좌표 반복 클릭 중 커서가 직전 고정 좌표에서 이 거리(px) 이상 벗어나면 즉시 비상 정지한다.
 CURSOR_MOVE_FAILSAFE_PX = 25
+# 고정 좌표 없이 시작 버튼으로 반복 클릭을 켤 때 커서를 창 밖으로 옮길 여유 시간(초).
+BUTTON_START_DELAY_SECONDS = 3.0
+# 예정 시각을 이보다 많이(초) 지났으면 누르지 않는다 (시스템 시각 변경·절전 복귀·긴 멈춤).
+CLICK_LATE_TOLERANCE_S = 0.5
+# 반복 클릭은 잠깐의 멈춤은 허용하되, 이보다 길게(초) 멈췄으면 절전 복귀로 보고 정지한다.
+INTERVAL_LATE_TOLERANCE_S = 5.0
+# 커서를 고정 좌표로 옮긴 뒤 대상 프로그램이 반응할 때까지 기다리는 시간(초).
+CURSOR_SETTLE_SECONDS = 0.005
+# 종료 처리(진행 중인 누름·작업 스레드·버튼 해제 기다리기)에 쓰는 전체 기한(초).
+SHUTDOWN_DEADLINE_S = 2.0
+# 새로 시작할 때 눌린 채 남은 버튼을 다시 떼어 보며 기다리는 시간(초).
+HELD_RELEASE_WAIT_S = 0.3
+# 화면 좌표로 받아들이는 최대 절댓값. 이보다 큰 값은 Qt/Win32 32비트 정수를 넘길 수 있다.
+COORD_LIMIT = 100_000
+WINDOW_SIZE_LIMIT = 16_384
+WINDOW_MIN_W, WINDOW_MIN_H = 420, 520
+WINDOW_DEFAULT_W, WINDOW_DEFAULT_H = 940, 780
+# 이 폭부터 설정과 기록을 나란히 두고, 아주 넓으면 내용 폭을 이만큼까지만 늘린다(논리 px).
+WIDE_LAYOUT_W, CONTENT_MAX_W = 820, 1200
+LOG_LINES = 500
+# 작업 영역에서 제목 표시줄·테두리 몫으로 남겨 두는 크기(논리 px).
+WINDOW_FRAME_W, WINDOW_FRAME_H = 16, 40
+# 창을 다시 끌어올 수 있으려면 제목 표시줄이 이만큼은 화면에 보여야 한다(논리 px).
+WINDOW_GRAB_W, WINDOW_GRAB_H = 120, 32
+SETTINGS_SCHEMA_VERSION = 1
+_MAX_SETTINGS_BYTES = 65_536
 
 UPDATE_REASON_LABELS = {
     "unsigned_current": "현재 실행 파일 미서명",
@@ -115,7 +141,7 @@ UPDATE_REASON_LABELS = {
 
 
 def is_safe_offcut_url(url: object) -> bool:
-    """OFFCUT 배너 링크는 HTTPS offcut.dev / www.offcut.dev만 허용한다."""
+    """OFFCUT 배너 링크는 HTTPS https://www.offcut.dev/ (및 https://offcut.dev/)만 허용한다."""
     if not isinstance(url, str) or "\\" in url or any(c.isspace() or ord(c) < 32 for c in url):
         return False
     try:
@@ -128,6 +154,8 @@ def is_safe_offcut_url(url: object) -> bool:
         and parsed.username is None
         and parsed.password is None
         and parsed.port in (None, 443)
+        and parsed.path in ("", "/")
+        and not parsed.query
         and not parsed.fragment
     )
 
@@ -191,6 +219,47 @@ def is_cursor_moved_away(
     return (dx * dx + dy * dy) >= (t * t)
 
 
+def is_point_in_geometries(
+    x: int,
+    y: int,
+    screen_geometries: list[tuple[int, int, int, int]] | tuple[tuple[int, int, int, int], ...],
+) -> bool:
+    """좌표 (x, y)가 현재 모니터 영역 중 하나 안에 있는지 판정한다."""
+    ix, iy = int(x), int(y)
+    for sx, sy, sw, sh in screen_geometries:
+        sx, sy, sw, sh = int(sx), int(sy), int(sw), int(sh)
+        if sw > 0 and sh > 0 and sx <= ix < sx + sw and sy <= iy < sy + sh:
+            return True
+    return False
+
+
+def is_point_in_rect(x: int, y: int, rect: tuple[int, int, int, int] | None) -> bool:
+    """좌표 (x, y)가 (left, top, right, bottom) 사각형 내부에 있는지 판정한다."""
+    if rect is None:
+        return False
+    left, top, right, bottom = rect
+    return left <= int(x) < right and top <= int(y) < bottom
+
+
+def _steady_now() -> float:
+    """시스템 시각 변경의 영향을 받지 않고, 절전 중에도 흐르는 초 단위 시계."""
+    if IS_MACOS:
+        # macOS의 time.monotonic()은 절전 중 멈추지만 CLOCK_MONOTONIC은 계속 흐른다.
+        return time.clock_gettime(time.CLOCK_MONOTONIC)
+    return time.monotonic()
+
+
+def _whole_second_qdatetime(qdt: QDateTime) -> QDateTime:
+    """QDateTime의 숨은 밀리초 성분을 0으로 맞춘다."""
+    t = qdt.time()
+    return QDateTime(qdt.date(), QTime(t.hour(), t.minute(), t.second(), 0))
+
+
+def _truncate_datetime_ms(dt: datetime) -> datetime:
+    """datetime의 마이크로초 성분을 0으로 맞춘다."""
+    return dt.replace(microsecond=0)
+
+
 if IS_WINDOWS:
     class _WIN_RECT(ctypes.Structure):
         _fields_ = [
@@ -230,6 +299,18 @@ if IS_WINDOWS:
         _WIN_LPMONITORINFO,
     ]
     _win_user32.GetMonitorInfoW.restype = _wintypes.BOOL
+    _win_user32.GetWindowRect.argtypes = [
+        _wintypes.HWND,
+        _WIN_LPRECT,
+    ]
+    _win_user32.GetWindowRect.restype = _wintypes.BOOL
+    _win_user32.WindowFromPoint.argtypes = [_wintypes.POINT]
+    _win_user32.WindowFromPoint.restype = _wintypes.HWND
+    _win_user32.GetWindowThreadProcessId.argtypes = [
+        _wintypes.HWND,
+        ctypes.POINTER(_wintypes.DWORD),
+    ]
+    _win_user32.GetWindowThreadProcessId.restype = _wintypes.DWORD
 else:
     _win_user32 = None
 
@@ -258,6 +339,16 @@ def _get_windows_monitor_geometries() -> list[tuple[int, int, int, int]]:
     except Exception as e:
         logging.warning(f"Windows 모니터 물리 좌표 조회 실패: {e}")
         return []
+
+
+def _get_window_pid_at(x: int, y: int) -> int:
+    """Windows에서 화면 좌표 (x, y)에 실제로 보이는 맨 위 창의 프로세스 번호를 반환한다 (없으면 0)."""
+    hwnd = _win_user32.WindowFromPoint(_wintypes.POINT(int(x), int(y)))
+    if not hwnd:
+        return 0
+    pid = _wintypes.DWORD(0)
+    _win_user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
 
 
 def _get_windows_hook_handle(listener) -> tuple[bool, int | None]:
@@ -305,6 +396,9 @@ def get_monitor_geometries() -> list[tuple[int, int, int, int]]:
         win_rects = _get_windows_monitor_geometries()
         if win_rects:
             return win_rects
+        if threading.current_thread() is not threading.main_thread():
+            # 워커 스레드에서는 Qt 화면 목록을 읽지 않는다. 확인 불가는 '모니터 없음'으로 본다.
+            return []
 
     screens = QGuiApplication.screens()
     if not screens:
@@ -349,29 +443,16 @@ def allow_sleep():
             _caffeinate_proc = None
 
 
-# ─── Resource / Font loading ───
-def resource_path(rel):
-    """소스 실행 / PyInstaller onefile(_MEIPASS) 양쪽에서 동작하는 경로."""
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, rel)
-
-def load_app_fonts():
-    """번들된 Pretendard TTF를 등록한다. 하나라도 등록되면 True."""
-    loaded = False
-    for weight in ("Regular", "Medium", "SemiBold", "Bold", "Black"):
-        path = resource_path(os.path.join("fonts", f"Pretendard-{weight}.ttf"))
-        if os.path.exists(path):
-            if QFontDatabase.addApplicationFont(path) != -1:
-                loaded = True
-    return loaded
-
-
 # ─── File Logging ───
 def _log_dir():
     """사용자별 앱데이터 폴더를 우선 사용.
     Windows: %LOCALAPPDATA%\\SsakSsakMacro / macOS: ~/Library/Logs/SsakSsakMacro.
+    실기 시험에서는 SSAK_MACRO_CONFIG_DIR처럼 SSAK_MACRO_LOG_DIR로 분리할 수 있다.
     실패하면 EXE/스크립트 옆으로 폴백한다."""
-    if IS_MACOS:
+    override = os.environ.get('SSAK_MACRO_LOG_DIR')
+    if override:
+        d = os.path.expanduser(override)
+    elif IS_MACOS:
         d = os.path.expanduser('~/Library/Logs/SsakSsakMacro')
     else:
         base = os.environ.get('LOCALAPPDATA') or os.environ.get('APPDATA')
@@ -401,8 +482,224 @@ def setup_logging():
     for h in list(root.handlers):
         root.removeHandler(h)
     root.addHandler(handler)
-    logging.info('=== 싹싹김치 매크로 시작 ===')
+    logging.info('=== 싹싹매크로 시작 ===')
     return log_path
+
+
+# ─── Settings & State Persistence (원자적 교체 + 손상 복구) ───
+def _config_dir(override: str | os.PathLike[str] | None = None) -> Path:
+    """사용자 설정 폴더 경로를 반환한다.
+    Windows: %LOCALAPPDATA%\\SsakSsakMacro / macOS: ~/Library/Application Support/SsakSsakMacro.
+    테스트 격리를 위해 SSAK_MACRO_CONFIG_DIR 환경변수 또는 override 인자를 지원한다."""
+    if override is not None:
+        return Path(override)
+    env_dir = os.environ.get("SSAK_MACRO_CONFIG_DIR")
+    if env_dir:
+        return Path(env_dir)
+    if IS_MACOS:
+        return Path.home() / "Library" / "Application Support" / "SsakSsakMacro"
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if base:
+        return Path(base) / "SsakSsakMacro"
+    return Path(os.path.dirname(os.path.abspath(sys.argv[0])))
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    try:
+        if os.path.islink(path):
+            return True
+    except OSError:
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            return True
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
+
+
+def _check_plain_settings_path(path: Path) -> None:
+    candidate = path.absolute()
+    for component in (candidate, *candidate.parents):
+        if _is_link_or_reparse(component):
+            raise OSError(f"Refusing to access symlink or reparse point: {component}")
+
+
+def _clean_int(value: object, default: int, min_val: int, max_val: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return max(min_val, min(max_val, value))
+
+
+def _clean_bool(value: object, default: bool) -> bool:
+    return value if isinstance(value, bool) else default
+
+
+def default_macro_settings() -> dict:
+    return {
+        "schema_version": SETTINGS_SCHEMA_VERSION,
+        "locked_coords": None,
+        "use_locked": False,
+        "active_tab": 0,
+        "delay_h": 0,
+        "delay_m": 0,
+        "delay_s": 5,
+        "schedule_ms": 0,
+        "interval_val": 100,
+        "interval_unit": 0,
+        "interval_infinite": True,
+        "click_count": 10,
+        "click_type": 0,
+        "corner_failsafe": True,
+        "stop_on_move": True,
+        "window_geometry": None,
+    }
+
+
+def normalize_macro_settings(data: object) -> dict:
+    defaults = default_macro_settings()
+    if not isinstance(data, dict):
+        return defaults
+
+    raw_coords = data.get("locked_coords")
+    locked_coords = None
+    if (
+        isinstance(raw_coords, (list, tuple))
+        and len(raw_coords) == 2
+        and not isinstance(raw_coords[0], bool)
+        and not isinstance(raw_coords[1], bool)
+        and isinstance(raw_coords[0], int)
+        and isinstance(raw_coords[1], int)
+    ):
+        # 범위를 넘는 값은 상한으로 잘라 두면 불러올 때 '화면 밖 좌표'로 안내된다.
+        locked_coords = [max(-COORD_LIMIT, min(COORD_LIMIT, v)) for v in raw_coords]
+
+    raw_geom = data.get("window_geometry")
+    window_geometry = None
+    if isinstance(raw_geom, dict):
+        gx, gy = raw_geom.get("x"), raw_geom.get("y")
+        gw, gh = raw_geom.get("width"), raw_geom.get("height")
+        if (
+            all(not isinstance(v, bool) and isinstance(v, int) for v in (gx, gy, gw, gh))
+            and abs(gx) <= COORD_LIMIT
+            and abs(gy) <= COORD_LIMIT
+            and 0 < gw <= WINDOW_SIZE_LIMIT
+            and 0 < gh <= WINDOW_SIZE_LIMIT
+        ):
+            window_geometry = {"x": int(gx), "y": int(gy), "width": int(gw), "height": int(gh)}
+
+    return {
+        "schema_version": SETTINGS_SCHEMA_VERSION,
+        "locked_coords": locked_coords,
+        "use_locked": _clean_bool(data.get("use_locked"), defaults["use_locked"]),
+        "active_tab": _clean_int(data.get("active_tab"), defaults["active_tab"], 0, 2),
+        "delay_h": _clean_int(data.get("delay_h"), defaults["delay_h"], 0, 99),
+        "delay_m": _clean_int(data.get("delay_m"), defaults["delay_m"], 0, 59),
+        "delay_s": _clean_int(data.get("delay_s"), defaults["delay_s"], 0, 59),
+        "schedule_ms": _clean_int(data.get("schedule_ms"), defaults["schedule_ms"], 0, 999),
+        "interval_val": _clean_int(data.get("interval_val"), defaults["interval_val"], 1, 999999),
+        "interval_unit": _clean_int(data.get("interval_unit"), defaults["interval_unit"], 0, 1),
+        "interval_infinite": _clean_bool(data.get("interval_infinite"), defaults["interval_infinite"]),
+        "click_count": _clean_int(data.get("click_count"), defaults["click_count"], 1, 999999),
+        "click_type": _clean_int(data.get("click_type"), defaults["click_type"], 0, 2),
+        "corner_failsafe": _clean_bool(data.get("corner_failsafe"), defaults["corner_failsafe"]),
+        "stop_on_move": _clean_bool(data.get("stop_on_move"), defaults["stop_on_move"]),
+        "window_geometry": window_geometry,
+    }
+
+
+def load_macro_settings(path: str | os.PathLike[str]) -> tuple[dict, bool]:
+    """설정 JSON을 읽는다. 파일이 없으면 기본값(recovered=False), 손상·오류 시 기본값(recovered=True)을 반환한다."""
+    target = Path(path)
+    try:
+        _check_plain_settings_path(target)
+        try:
+            st = os.lstat(target)
+        except FileNotFoundError:
+            return default_macro_settings(), False
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_SETTINGS_BYTES:
+            logging.warning("설정 파일이 비정상적이거나 너무 커서 기본값으로 복구합니다.")
+            return default_macro_settings(), True
+        with target.open("rb") as f:
+            fst = os.fstat(f.fileno())
+            if not stat.S_ISREG(fst.st_mode) or fst.st_size > _MAX_SETTINGS_BYTES:
+                logging.warning("설정 파일 상태가 변경되어 기본값으로 복구합니다.")
+                return default_macro_settings(), True
+            raw = f.read(_MAX_SETTINGS_BYTES + 1)
+        if len(raw) > _MAX_SETTINGS_BYTES:
+            logging.warning("설정 파일 크기 상한 초과로 기본값으로 복구합니다.")
+            return default_macro_settings(), True
+        data = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(data, dict):
+            logging.warning("설정 파일 루트가 객체가 아니어서 기본값으로 복구합니다.")
+            return default_macro_settings(), True
+        return normalize_macro_settings(data), False
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError, UnicodeDecodeError) as exc:
+        logging.warning(f"설정 파일 읽기 실패로 기본값으로 복구합니다: {exc}")
+        return default_macro_settings(), True
+
+
+def save_macro_settings(path: str | os.PathLike[str], data: dict) -> dict:
+    """설정을 임시 파일 + os.replace로 원자적 저장한다."""
+    normalized = normalize_macro_settings(data)
+    target = Path(path)
+    _check_plain_settings_path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _check_plain_settings_path(target)
+    payload = json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    f = None
+    try:
+        f = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+        with f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        _check_plain_settings_path(target)
+        os.replace(tmp_name, target)
+    except BaseException:
+        if f is None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return normalized
+
+
+class _NoWheelUnlessFocusedFilter(QObject):
+    """초점이 없는 입력 위젯 위에서 굴린 휠을 무시하고 페이지 스크롤로 넘긴다."""
+
+    def __init__(self, scroll_area: QScrollArea | None, parent=None):
+        super().__init__(parent)
+        self._scroll_area = scroll_area
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Wheel and not watched.hasFocus():
+            event.ignore()
+            if self._scroll_area is not None and self._scroll_area.viewport() is not None:
+                QApplication.sendEvent(self._scroll_area.viewport(), event)
+            return True
+        return super().eventFilter(watched, event)
 
 
 # ─── Signal Bridge (thread-safe UI updates) ───
@@ -424,100 +721,174 @@ class SignalBridge(QObject):
     hotkey_stop_signal = Signal()          # F10 from pynput thread -> GUI thread (QueuedConnection)
 
 
-# ─── Pill Toggle (keeps the QCheckBox API: isChecked / setChecked / toggled) ───
-class ToggleSwitch(QCheckBox):
-    _TRACK_W = 38
-    _TRACK_H = 22
-    _GAP = 10
+# ─── OFFCUT Horizontal Image Banner (always visible, offline bundled, HiDPI ratio-safe) ───
+class OffcutBannerWidget(QFrame):
+    clicked = Signal()
+    focus_radius = 10.0
 
-    def __init__(self, text="", parent=None):
-        super().__init__(text, parent)
+    def __init__(self, image_path: str, *, alt_text: str = OFFCUT_BANNER_ALT_TEXT, parent=None):
+        super().__init__(parent)
+        self.setObjectName("promoBanner")
+        self._image_path = str(image_path or "")
+        self.alt_text = str(alt_text)
+        self._pixmap = QPixmap(self._image_path) if self._image_path and os.path.isfile(self._image_path) else QPixmap()
+        self._aspect = (
+            float(self._pixmap.width()) / float(self._pixmap.height())
+            if (not self._pixmap.isNull() and self._pixmap.height() > 0)
+            else OFFCUT_BANNER_ASPECT
+        )
+        self._scaled_cache_key: tuple[int, int, float] | None = None
+        self._scaled_cache: QPixmap | None = None
+
         self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setAccessibleName(self.alt_text)
+        self.setAccessibleDescription("클릭하면 기본 브라우저에서 https://www.offcut.dev/ 를 엽니다.")
+        self.setToolTip(self.alt_text)
+        self.setMinimumHeight(OFFCUT_BANNER_MIN_H)
+        self.setMaximumHeight(OFFCUT_BANNER_MAX_H)
 
-    def sizeHint(self):
-        fm = self.fontMetrics()
-        tw = fm.horizontalAdvance(self.text())
-        return QSize(self._TRACK_W + self._GAP + tw + 6,
-                     max(self._TRACK_H + 6, fm.height() + 6))
+        # 이미지 로드 실패 시에만 보이는 오프라인 대체 텍스트 라벨
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(60, 6, 14, 6)
+        lay.setSpacing(8)
+        self.fallback_lbl = QLabel(self.alt_text, self)
+        self.fallback_lbl.setObjectName("promoFallback")
+        self.fallback_lbl.setTextFormat(Qt.PlainText)
+        self.fallback_lbl.setWordWrap(True)
+        self.fallback_lbl.setStyleSheet(f"color:{BANNER_FALLBACK_INK};font-size:12px;font-weight:700;background:transparent;")
+        self.fallback_lbl.setVisible(self._pixmap.isNull())
+        lay.addWidget(self.fallback_lbl, 1)
 
-    def minimumSizeHint(self):
-        return self.sizeHint()
+        # AD 표시는 이미지가 없어도 항상 보인다
+        self.ad_badge = QLabel("AD", self)
+        self.ad_badge.setObjectName("promoAdBadge")
+        self.ad_badge.setTextFormat(Qt.PlainText)
+        self.ad_badge.setAlignment(Qt.AlignCenter)
+        self.ad_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.ad_badge.adjustSize()
+        self.ad_badge.show()
+        self.ad_badge.raise_()
 
-    def hitButton(self, pos):
-        return self.rect().contains(pos)
+    @property
+    def has_image(self) -> bool:
+        return not self._pixmap.isNull()
+
+    @property
+    def aspect(self) -> float:
+        return self._aspect
+
+    @property
+    def source_size(self) -> tuple[int, int]:
+        if self._pixmap.isNull():
+            return (0, 0)
+        return (int(self._pixmap.width()), int(self._pixmap.height()))
+
+    def target_height_for_width(self, width: int) -> int:
+        w = max(1, int(width))
+        ideal = int(round(w / self._aspect))
+        return max(OFFCUT_BANNER_MIN_H, min(OFFCUT_BANNER_MAX_H, ideal))
+
+    def image_draw_rect(self) -> QRect:
+        room = self.ad_room()
+        w, h = self.width() - room, self.height()
+        if w <= 0 or h <= 0:
+            return QRect()
+        if (w / float(h)) > self._aspect:
+            draw_h = h
+            draw_w = max(1, int(round(h * self._aspect)))
+        else:
+            draw_w = w
+            draw_h = max(1, int(round(w / self._aspect)))
+        x = (w - draw_w) // 2
+        y = (h - draw_h) // 2
+        return QRect(room + x, y, draw_w, draw_h)
+
+    AD_GAP = 8
+
+    def ad_room(self) -> int:
+        """AD 표시가 차지하는 폭. 표시는 배너 글자를 가리지 않게 그림 왼쪽에 둔다."""
+        return self.ad_badge.sizeHint().width() + self.AD_GAP
+
+    def _position_ad_badge(self):
+        self.ad_badge.adjustSize()
+        self.ad_badge.move(0, (self.height() - self.ad_badge.height()) // 2)
+        self.ad_badge.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_ad_badge()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._position_ad_badge()
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        on = self.isChecked()
-        th = self._TRACK_H
-        ty = (self.height() - th) / 2
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(ACCENT) if on else QColor(BORDER_STRONG))
-        p.drawRoundedRect(QRectF(0, ty, self._TRACK_W, th), th / 2, th / 2)
-        d = th - 6
-        kx = (self._TRACK_W - d - 3) if on else 3
-        p.setBrush(QColor("#ffffff"))
-        p.drawEllipse(QRectF(kx, ty + 3, d, d))
-        if self.text():
-            p.setPen(QColor(TEXT) if on else QColor(MUTED))
-            p.setFont(self.font())
-            tx = self._TRACK_W + self._GAP
-            p.drawText(QRectF(tx, 0, self.width() - tx, self.height()),
-                       Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap, self.text())
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        rect = QRectF(self.rect().adjusted(self.ad_room(), 0, 0, 0))
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 10.0, 10.0)
+        p.setClipPath(clip)
+
+        bg_color = QColor(OFFCUT_BANNER_BG) if self.has_image else QColor(BANNER_FALLBACK)
+        p.fillRect(rect, bg_color)
+
+        if self.has_image:
+            target = self.image_draw_rect()
+            if target.width() > 0 and target.height() > 0:
+                dpr = max(1.0, float(self.devicePixelRatioF()))
+                key = (target.width(), target.height(), round(dpr, 2))
+                if self._scaled_cache_key != key or self._scaled_cache is None:
+                    phys_w = max(1, int(round(target.width() * dpr)))
+                    phys_h = max(1, int(round(target.height() * dpr)))
+                    scaled = self._pixmap.scaled(
+                        phys_w,
+                        phys_h,
+                        Qt.KeepAspectRatio,
+                        Qt.SmoothTransformation,
+                    )
+                    scaled.setDevicePixelRatio(dpr)
+                    self._scaled_cache = scaled
+                    self._scaled_cache_key = key
+                p.drawPixmap(target.topLeft(), self._scaled_cache)
+
         p.end()
 
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
-# ─── Circular Countdown Widget ───
-class CountdownRing(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.progress = 0.0
-        self.remaining_text = "00:00.0"
-        self.setFixedSize(148, 148)
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
-    def set_progress(self, p, text):
-        self.progress = max(0.0, min(1.0, p))
-        self.remaining_text = text
-        self.repaint()
 
-    def reset(self):
-        self.progress = 0.0
-        self.remaining_text = "00:00.0"
-        self.repaint()
+def format_remaining(seconds: float) -> str:
+    """남은 시간을 큰 글자로 보일 모양으로 바꾼다."""
+    total = int(seconds)
+    days, hours, minutes, secs = total // 86400, total % 86400 // 3600, total % 3600 // 60, total % 60
+    if days:
+        return f"{days}일 {hours}:{minutes:02d}:{secs:02d}"
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}.{int((seconds % 1) * 10)}"
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
 
-        w, h = self.width(), self.height()
-        cx, cy = w // 2, h // 2
-        radius = min(w, h) // 2 - 10
-
-        # Background ring
-        pen = QPen(QColor(BORDER), 8)
-        pen.setCapStyle(Qt.RoundCap)
-        painter.setPen(pen)
-        painter.drawArc(cx - radius, cy - radius, radius * 2, radius * 2, 0, 360 * 16)
-
-        # Progress ring (sweeps clockwise from 12 o'clock)
-        if self.progress > 0:
-            pen2 = QPen(QColor(ACCENT), 8)
-            pen2.setCapStyle(Qt.RoundCap)
-            painter.setPen(pen2)
-            span = int(self.progress * 360 * 16)
-            painter.drawArc(cx - radius, cy - radius, radius * 2, radius * 2, 90 * 16, -span)
-
-        # Center text
-        painter.setPen(QColor(TEXT))
-        font = QFont(MONO_FAMILY, 13, QFont.Bold)
-        painter.setFont(font)
-        painter.drawText(self.rect(), Qt.AlignCenter, self.remaining_text)
-        painter.end()
+# 화면의 기록에서는 개발용 영문 표식을 빼거나 우리말로 바꾼다 (파일 로그에는 그대로 남는다).
 
 
 # ─── Main Window ───
-class MacroWindow(QMainWindow):
+class MacroWindow(KeyboardFocusMixin, QMainWindow):
     def __init__(
         self,
         *,
@@ -526,11 +897,35 @@ class MacroWindow(QMainWindow):
         mouse_controller=None,
         start_timers: bool = True,
         interactive_dialogs: bool = True,
+        config_dir: str | os.PathLike[str] | None = None,
     ):
         super().__init__()
-        self.setWindowTitle("싹싹김치 매크로")
-        self.setMinimumSize(540, 640)
-        self.resize(620, 940)
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
+        # Windows 는 제목줄까지 앱 모양으로 그린다. macOS 는 시스템 제목줄을 그대로 쓴다.
+        self._frameless = IS_WINDOWS
+        if self._frameless:
+            self.setWindowFlags(
+                Qt.Window | Qt.FramelessWindowHint | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint
+            )
+        self.ui_theme = system_theme()
+        self._ui_running = False
+        self._run_mode = 0
+        self._run_started_ts = 0.0
+        self._run_target_ts = 0.0
+        self._status_text = ""
+        self._status_state = "idle"
+        self._log_entries: deque[tuple[str, str, str]] = deque(maxlen=LOG_LINES)
+        self.setMinimumSize(WINDOW_MIN_W, WINDOW_MIN_H)
+        self.resize(WINDOW_DEFAULT_W, WINDOW_DEFAULT_H)
+
+        self._config_path = _config_dir(config_dir)
+        self._settings_path = self._config_path / "settings.json"
+        self._update_prefs_path = self._config_path / "update_prefs.json"
+        self._update_prefs = load_alert_prefs(self._update_prefs_path)
+        self._loading_settings = False
+        self._settings_save_failure_reported = False
+        self._saved_window_geometry: dict | None = None
 
         self.mouse = mouse_controller if mouse_controller is not None else MouseController()
         self.bridge = SignalBridge()
@@ -548,10 +943,23 @@ class MacroWindow(QMainWindow):
         self._manual_update_check_requested = False
         self._last_update_info = {}
         self._current_manual_url = ""
+        self._current_banner_version = ""
         self._run_seq = 0
         self._hotkey_lock = threading.Lock()
         self._f9_pressed = False
         self._stop_seq = 0
+        # '마지막 확인 → 누름(또는 커서 이동)'만 묶는 잠금. 정지 요청은 반드시 이 잠금을 거쳐 돌아온다.
+        # 오래 걸릴 수 있는 일(화면·창 조회, 버튼 해제, 기다리기)은 이 잠금 안에서 하지 않는다.
+        self._press_lock = threading.RLock()
+        # 눌린 버튼을 종류별로 모두 기록한다. 해제는 _release_lock 으로 한 번에 하나씩 하며,
+        # GUI 스레드는 이 잠금을 직접 기다리지 않는다.
+        self._held_buttons: set = set()
+        self._release_lock = threading.Lock()
+        self._release_thread: threading.Thread | None = None
+        self._shutting_down = False
+        self._native_hit_test = IS_WINDOWS and QGuiApplication.platformName() == "windows"
+        self._screen_rects_cache: tuple[tuple[int, int, int, int], ...] = ()
+        self._screen_signals_connected = False
         self._hotkeys_enabled = bool(enable_hotkeys)
         self._hotkey_available = False
         self._hotkey_failure_reported = False
@@ -560,289 +968,51 @@ class MacroWindow(QMainWindow):
         self._hotkey_grace_seconds = 0.25
         self._active_move_failsafe = False
         self._start_timers = bool(start_timers)
+        self._button_start_delay_seconds = BUTTON_START_DELAY_SECONDS
+        self._own_window_rect: tuple[int, int, int, int] | None = None
         self.hotkey_listener = None
         self.hotkey_health_timer = None
 
-        self._setup_style()
         self._build_ui()
+        self._apply_theme(self.ui_theme)
+        self._load_and_apply_settings()
         self._connect_signals(check_updates=check_updates)
         if enable_hotkeys:
             self._start_hotkey_listener()
         self._start_live_cursor_timer(start=start_timers)
         logging.info('GUI 초기화 완료')
 
-    # ─── SsakSsak light theme ───
-    def _setup_style(self):
-        self.setStyleSheet(f"""
-            QMainWindow {{ background: {BG}; }}
-            QScrollArea#scroll {{ border: none; background: {BG}; }}
-            QWidget#page {{ background: {BG}; }}
-            QWidget {{ color: {TEXT}; font-family: {FONT_SANS}; font-size: 13px; }}
+    # ─── 색 ───
+    def _apply_theme(self, theme: Theme):
+        """창 전체의 색을 바꾼다. 색 값은 ui_kit.py 한 곳에 있다."""
+        self.ui_theme = theme
+        QApplication.setPalette(make_palette(theme))
+        self.setStyleSheet(build_stylesheet(theme))
+        for button in self.findChildren(ThemedIconButton):
+            button.refresh_icon()
+        self._refresh_action_icons()
+        self._render_log()
+        self.update()
 
-            /* ===== Cards ===== */
-            QFrame#card {{
-                background: {CARD};
-                border: 1px solid {BORDER};
-                border-radius: 16px;
-            }}
-            QFrame#brand {{ background: #0f0f0f; border-radius: 16px; }}
+    def _on_color_scheme_changed(self, *_args):
+        if not self._shutting_down:
+            self._apply_theme(system_theme())
 
-            QLabel#cardTitle {{ font-size: 15px; font-weight: 600; color: {TEXT}; }}
-            QLabel#hint      {{ font-size: 12px; color: {MUTED}; }}
-            QLabel#fieldLabel{{ font-size: 13px; font-weight: 600; color: {TEXT}; }}
-            QLabel#paneDesc  {{ font-size: 13px; color: {MUTED}; }}
-
-            /* ===== Banners (Update / Feedback / Panic) ===== */
-            QFrame#updateBanner {{
-                background: {WARNING_SOFT};
-                border: 1px solid #f59e0b;
-                border-radius: 14px;
-            }}
-            QFrame#feedbackBanner {{
-                background: {INFO_SOFT};
-                border: 1px solid #93c5fd;
-                border-radius: 14px;
-            }}
-            QFrame#hotkeyBanner {{
-                background: {WARNING_SOFT};
-                border: 1px solid #f59e0b;
-                border-radius: 14px;
-            }}
-            QFrame#panicBar {{
-                background: {DANGER_SOFT};
-                border: 2px solid {DANGER};
-                border-radius: 14px;
-            }}
-            QLabel#bannerTitle {{ font-size: 14px; font-weight: 700; color: {TEXT}; }}
-            QLabel#bannerReason {{
-                background: #ffffff;
-                border: 1px solid {BORDER};
-                border-radius: 10px;
-                padding: 2px 9px;
-                font-size: 11px;
-                font-weight: 600;
-                color: {TEXT_2};
-            }}
-            QLabel#bannerBody {{ font-size: 12.5px; color: {TEXT_2}; }}
-            QLabel#bannerNotes {{
-                background: #ffffff;
-                border: 1px solid {BORDER};
-                border-radius: 8px;
-                padding: 7px 10px;
-                font-size: 12px;
-                color: {TEXT_2};
-            }}
-            QPushButton#bannerPrimaryBtn {{
-                background: {ACCENT};
-                color: #ffffff;
-                border: none;
-                border-radius: 10px;
-                padding: 7px 14px;
-                font-size: 12.5px;
-                font-weight: 600;
-            }}
-            QPushButton#bannerPrimaryBtn:hover {{ background: {ACCENT_HOVER}; }}
-            QPushButton#bannerSecondaryBtn {{
-                background: #ffffff;
-                color: {TEXT_2};
-                border: 1px solid {BORDER_STRONG};
-                border-radius: 10px;
-                padding: 6px 12px;
-                font-size: 12px;
-                font-weight: 600;
-            }}
-            QPushButton#bannerSecondaryBtn:hover {{ background: {BG}; }}
-            QPushButton#panicStopBtn {{
-                background: {DANGER};
-                color: #ffffff;
-                border: none;
-                border-radius: 10px;
-                padding: 9px 16px;
-                font-size: 13px;
-                font-weight: 700;
-            }}
-            QPushButton#panicStopBtn:hover {{ background: {DANGER_HOVER}; }}
-
-            /* ===== Coordinate boxes ===== */
-            QFrame#coordBox  {{ background: {BG_2}; border: 1px solid {BORDER}; border-radius: 12px; }}
-            QLabel#coordLabel{{ font-size: 12px; font-weight: 600; color: {MUTED}; }}
-            QLabel#coordVal  {{ font-family: {FONT_MONO}; font-size: 18px; font-weight: 700; color: {TEXT}; }}
-            QLabel#coordEmptyHint {{ font-size: 11.5px; color: {MUTED}; }}
-
-            /* ===== Tabs (segmented control) ===== */
-            QTabWidget::pane {{ border: none; background: transparent; top: 6px; }}
-            QTabBar {{
-                background: {BG};
-                border: 1px solid {BORDER};
-                border-radius: 10px;
-                padding: 4px;
-            }}
-            QTabBar::tab {{
-                background: transparent;
-                color: {MUTED};
-                font-size: 13px;
-                font-weight: 600;
-                padding: 8px 18px;
-                border: 1px solid transparent;
-                border-radius: 8px;
-                margin: 0 2px;
-            }}
-            QTabBar::tab:hover {{ color: {TEXT}; }}
-            QTabBar::tab:selected {{
-                background: {CARD};
-                color: {TEXT};
-                border: 1px solid {BORDER};
-            }}
-
-            /* ===== Inputs ===== */
-            QSpinBox, QDateTimeEdit {{
-                background: {CARD};
-                border: 1px solid {BORDER};
-                border-radius: 8px;
-                padding: 8px 10px;
-                color: {TEXT};
-                font-family: {FONT_MONO};
-                font-size: 14px;
-                font-weight: 600;
-                selection-background-color: {ACCENT};
-                selection-color: #ffffff;
-            }}
-            QComboBox {{
-                background: {CARD};
-                border: 1px solid {BORDER};
-                border-radius: 8px;
-                padding: 8px 12px;
-                color: {TEXT};
-                font-family: {FONT_SANS};
-                font-size: 14px;
-                font-weight: 600;
-            }}
-            QSpinBox:focus, QComboBox:focus, QDateTimeEdit:focus {{ border: 1px solid {ACCENT}; }}
-            QSpinBox:disabled {{ background: {BG}; color: {SUBTLE}; }}
-            QSpinBox::up-button, QSpinBox::down-button {{ width: 18px; border: none; background: transparent; }}
-            QComboBox::drop-down {{ border: none; width: 22px; }}
-            QComboBox QAbstractItemView {{
-                background: {CARD};
-                color: {TEXT};
-                border: 1px solid {BORDER};
-                border-radius: 8px;
-                outline: none;
-                selection-background-color: {ACCENT_SOFT};
-                selection-color: {TEXT};
-            }}
-            QDateTimeEdit::drop-down {{ border: none; width: 22px; }}
-
-            /* ===== Slider ===== */
-            QSlider::groove:horizontal {{ height: 4px; background: {BORDER}; border-radius: 2px; }}
-            QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 2px; }}
-            QSlider::handle:horizontal {{
-                width: 16px; height: 16px; margin: -7px 0;
-                border-radius: 9px; background: {ACCENT}; border: 2px solid #ffffff;
-            }}
-
-            /* ===== Radios ===== */
-            QRadioButton {{ spacing: 6px; color: {MUTED}; font-size: 13px; }}
-            QRadioButton:checked {{ color: {TEXT}; }}
-            QRadioButton::indicator {{ width: 15px; height: 15px; }}
-
-            /* ===== Buttons ===== */
-            QPushButton {{
-                border-radius: 12px;
-                padding: 13px 18px;
-                font-weight: 600;
-                font-size: 15px;
-            }}
-            QPushButton#startBtn {{ background: {ACCENT}; color: #ffffff; border: 1px solid transparent; }}
-            QPushButton#startBtn:hover {{ background: {ACCENT_HOVER}; }}
-            QPushButton#startBtn:pressed {{ background: {ACCENT_PRESSED}; }}
-            QPushButton#startBtn:disabled {{ background: {DISABLED_BG}; color: #ffffff; }}
-            QPushButton#stopBtn {{ background: {CARD}; border: 1px solid {BORDER}; color: {DANGER}; }}
-            QPushButton#stopBtn:hover {{ background: {DANGER_SOFT}; border: 1px solid {DANGER}; }}
-            QPushButton#stopBtn:disabled {{ color: {SUBTLE}; }}
-            QPushButton#stopBtn[running="true"] {{
-                background: {DANGER};
-                border: 1px solid {DANGER};
-                color: #ffffff;
-                font-weight: 700;
-            }}
-            QPushButton#stopBtn[running="true"]:hover {{ background: {DANGER_HOVER}; border: 1px solid {DANGER_HOVER}; }}
-
-            /* ===== Console / log ===== */
-            QTextEdit#logBox {{
-                background: {BG_2};
-                border: 1px solid {BORDER};
-                border-radius: 12px;
-                font-family: {FONT_MONO};
-                font-size: 12px;
-                color: {TEXT_2};
-                padding: 8px 10px;
-            }}
-            QPushButton#clearBtn {{
-                background: transparent; border: none; padding: 2px 6px;
-                color: {MUTED}; font-size: 12px; font-weight: 500;
-            }}
-            QPushButton#clearBtn:hover {{ color: {TEXT}; }}
-
-            /* ===== Hotkey guide ===== */
-            QLabel#kbd {{
-                background: {BG};
-                border: 1px solid {BORDER_STRONG};
-                border-radius: 8px;
-                padding: 3px 8px;
-                font-family: {FONT_MONO};
-                font-size: 12px;
-                font-weight: 600;
-                color: {TEXT};
-            }}
-            QLabel#keyDesc {{ color: {TEXT_2}; font-size: 13px; }}
-            QLabel#clockBox {{
-                background: {ACCENT_SOFT};
-                border-radius: 12px;
-                padding: 11px 14px;
-                color: {TEXT};
-                font-size: 13px;
-            }}
-
-            /* ===== Scrollbars ===== */
-            QScrollBar:vertical {{ width: 8px; background: transparent; margin: 2px; }}
-            QScrollBar::handle:vertical {{ background: {BORDER_STRONG}; border-radius: 4px; min-height: 28px; }}
-            QScrollBar::handle:vertical:hover {{ background: {MUTED}; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-        """)
-
-    # ─── Card helpers ───
-    def _card(self):
-        frame = QFrame()
-        frame.setObjectName("card")
-        lay = QVBoxLayout(frame)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.setSpacing(12)
-        return frame, lay
-
-    def _card_header(self, title, hint=None):
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        t = QLabel(title)
-        t.setObjectName("cardTitle")
-        t.setTextFormat(Qt.PlainText)
-        row.addWidget(t)
-        if hint:
-            row.addStretch()
-            h = QLabel(hint)
-            h.setObjectName("hint")
-            h.setTextFormat(Qt.PlainText)
-            row.addWidget(h)
-        return row
+    def _refresh_action_icons(self):
+        t = self.ui_theme
+        self.start_btn.refresh_icon(t.point_ink)
+        self.stop_btn.refresh_icon(t.solid_ink if self._ui_running else t.ink)
 
     @staticmethod
     def _fmt_coord(x, y):
-        em = f'<span style="color:{SUBTLE};font-weight:500;">'
-        return (f'{em}X</span> {html.escape(str(x))}&nbsp;&nbsp;&nbsp;&nbsp;'
-                f'{em}Y</span> {html.escape(str(y))}')
+        return f"X {x}   Y {y}"
 
     # ─── Build UI ───
     def _build_ui(self):
+        """위에서 아래로: 제목줄, 상태 자리, 본문(설정 | 단축키와 기록), 광고 배너.
+
+        제목줄, 상태 자리, 시작 · 정지 단추, 배너는 스크롤 밖에 있어 늘 보인다.
+        """
         root = QWidget()
         root.setObjectName("rootContainer")
         root_layout = QVBoxLayout(root)
@@ -850,535 +1020,870 @@ class MacroWindow(QMainWindow):
         root_layout.setSpacing(0)
         self.setCentralWidget(root)
 
-        # ===== Sticky top area (always visible regardless of scroll position) =====
-        self.sticky_bar_wrap = QWidget()
-        sticky_lay = QVBoxLayout(self.sticky_bar_wrap)
-        sticky_lay.setContentsMargins(18, 12, 18, 0)
-        sticky_lay.setSpacing(8)
+        root_layout.addWidget(self._build_header())
+        root_layout.addWidget(self._build_hero())
 
-        # ===== Panic Stop Bar (pinned outside scroll area while macro is running) =====
-        self.panic_bar = QFrame()
-        self.panic_bar.setObjectName("panicBar")
-        pb = QHBoxLayout(self.panic_bar)
-        pb.setContentsMargins(14, 10, 14, 10)
-        pb.setSpacing(12)
-        self.panic_desc_lbl = QLabel(
-            "매크로 실행 중 — F10 키, 화면 모서리로 커서 이동, 또는 오른쪽 버튼으로 즉시 멈출 수 있어요."
+        body = QWidget()
+        self._body_row = QHBoxLayout(body)
+        self._body_row.setSpacing(32)
+        left = QWidget()
+        left.setMinimumWidth(1)
+        left_col = QVBoxLayout(left)
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(0)
+        left_col.addWidget(self._build_settings_page(), 1)
+        left_col.addWidget(self._build_action_footer())
+        self._body_row.addWidget(left, 1)
+        root_layout.addWidget(body, 1)
+
+        self.side_panel = self._build_side_panel()
+        self._page_layout.addWidget(self.side_panel)
+        self._side_in_body = False
+
+        self.promo_footer = QFrame()
+        self.promo_footer.setObjectName("promoFooter")
+        self._promo_layout = QHBoxLayout(self.promo_footer)
+        self._promo_layout.setContentsMargins(16, 6, 16, 6)
+        self.promo_banner = OffcutBannerWidget(
+            resource_path(OFFCUT_BANNER_REL_PATH),
+            alt_text=OFFCUT_BANNER_ALT_TEXT,
+            parent=self.promo_footer,
         )
-        self.panic_desc_lbl.setObjectName("bannerBody")
-        self.panic_desc_lbl.setTextFormat(Qt.PlainText)
-        self.panic_desc_lbl.setWordWrap(True)
-        pb.addWidget(self.panic_desc_lbl, 1)
+        self.promo_ad_badge = self.promo_banner.ad_badge
+        self._promo_layout.addWidget(self.promo_banner, 0, Qt.AlignCenter)
+        root_layout.addWidget(self.promo_footer)
 
-        self.panic_stop_btn = QPushButton("비상 정지")
-        self.panic_stop_btn.setObjectName("panicStopBtn")
-        self.panic_stop_btn.setCursor(Qt.PointingHandCursor)
-        pb.addWidget(self.panic_stop_btn)
-        self.panic_bar.hide()
-        sticky_lay.addWidget(self.panic_bar)
-
-        # ===== Hotkey Failure Warning Banner (pinned outside scroll area when listener fails) =====
-        self.hotkey_banner = QFrame()
-        self.hotkey_banner.setObjectName("hotkeyBanner")
-        hb = QVBoxLayout(self.hotkey_banner)
-        hb.setContentsMargins(14, 10, 14, 10)
-        hb.setSpacing(6)
-
-        hb_row = QHBoxLayout()
-        hb_row.setContentsMargins(0, 0, 0, 0)
-        hb_row.setSpacing(8)
-        self.hotkey_title_lbl = QLabel("전역 단축키(F8~F10)를 사용할 수 없어요")
-        self.hotkey_title_lbl.setObjectName("bannerTitle")
-        self.hotkey_title_lbl.setTextFormat(Qt.PlainText)
-        hb_row.addWidget(self.hotkey_title_lbl)
-        hb_row.addStretch()
-        self.hotkey_retry_btn = QPushButton("다시 연결")
-        self.hotkey_retry_btn.setObjectName("bannerSecondaryBtn")
-        self.hotkey_retry_btn.setCursor(Qt.PointingHandCursor)
-        hb_row.addWidget(self.hotkey_retry_btn)
-        self.hotkey_close_btn = QPushButton("닫기")
-        self.hotkey_close_btn.setObjectName("clearBtn")
-        self.hotkey_close_btn.setCursor(Qt.PointingHandCursor)
-        hb_row.addWidget(self.hotkey_close_btn)
-        hb.addLayout(hb_row)
-
-        self.hotkey_body_lbl = QLabel()
-        self.hotkey_body_lbl.setObjectName("bannerBody")
-        self.hotkey_body_lbl.setTextFormat(Qt.PlainText)
-        self.hotkey_body_lbl.setWordWrap(True)
-        hb.addWidget(self.hotkey_body_lbl)
-        self.hotkey_banner.hide()
-        sticky_lay.addWidget(self.hotkey_banner)
-
-        self.sticky_bar_wrap.hide()
-        root_layout.addWidget(self.sticky_bar_wrap)
-
-        scroll = QScrollArea()
-        scroll.setObjectName("scroll")
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        root_layout.addWidget(scroll, 1)
-
-        page = QWidget()
-        page.setObjectName("page")
-        scroll.setWidget(page)
-
-        layout = QVBoxLayout(page)
-        layout.setSpacing(14)
-        layout.setContentsMargins(18, 20, 18, 28)
-
-        # ===== Brand header (the one loud surface) =====
-        brand = QFrame()
-        brand.setObjectName("brand")
-        bl = QVBoxLayout(brand)
-        bl.setContentsMargins(24, 22, 24, 18)
-        bl.setSpacing(12)
-
-        mark = QLabel(f'<span style="color:#f4f5f7;">싹싹</span>'
-                      f'<span style="color:{ACCENT};">김치</span>')
-        mark_font = QFont()
-        mark_font.setFamily("Pretendard")
-        mark_font.setPointSize(28)
-        mark_font.setWeight(QFont.Black)
-        mark_font.setItalic(True)
-        mark_font.setLetterSpacing(QFont.AbsoluteSpacing, 1)
-        mark.setFont(mark_font)
-        mark.setAlignment(Qt.AlignCenter)
-        bl.addWidget(mark)
-
-        sub_row = QHBoxLayout()
-        sub_row.setContentsMargins(0, 0, 0, 0)
-        sub_row.setSpacing(12)
-        sub_row.addStretch()
-        line_l = QFrame(); line_l.setFixedSize(26, 3)
-        line_l.setStyleSheet("background:#f4f5f7; border-radius:2px;")
-        sub_row.addWidget(line_l)
-        sub = QLabel("MOUSE MACRO")
-        sub.setTextFormat(Qt.PlainText)
-        sub_font = QFont(); sub_font.setFamily("Pretendard"); sub_font.setPointSize(9)
-        sub_font.setWeight(QFont.Bold); sub_font.setLetterSpacing(QFont.AbsoluteSpacing, 5)
-        sub.setFont(sub_font)
-        sub.setStyleSheet("color:#c9cdd4;")
-        sub_row.addWidget(sub)
-        line_r = QFrame(); line_r.setFixedSize(26, 3)
-        line_r.setStyleSheet("background:#f4f5f7; border-radius:2px;")
-        sub_row.addWidget(line_r)
-        sub_row.addStretch()
-        bl.addLayout(sub_row)
-        layout.addWidget(brand)
-
-        # ===== Update Notice Banner (hidden unless manual_update / install_error / killswitch) =====
-        self.update_banner = QFrame()
-        self.update_banner.setObjectName("updateBanner")
-        ub = QVBoxLayout(self.update_banner)
-        ub.setContentsMargins(14, 12, 14, 12)
-        ub.setSpacing(8)
-
-        ub_head = QHBoxLayout()
-        ub_head.setContentsMargins(0, 0, 0, 0)
-        ub_head.setSpacing(8)
-        self.update_title_lbl = QLabel()
-        self.update_title_lbl.setObjectName("bannerTitle")
-        self.update_title_lbl.setTextFormat(Qt.PlainText)
-        ub_head.addWidget(self.update_title_lbl)
-        self.update_reason_lbl = QLabel()
-        self.update_reason_lbl.setObjectName("bannerReason")
-        self.update_reason_lbl.setTextFormat(Qt.PlainText)
-        ub_head.addWidget(self.update_reason_lbl)
-        ub_head.addStretch()
-        ub.addLayout(ub_head)
-
-        self.update_msg_lbl = QLabel()
-        self.update_msg_lbl.setObjectName("bannerBody")
-        self.update_msg_lbl.setTextFormat(Qt.PlainText)
-        self.update_msg_lbl.setWordWrap(True)
-        ub.addWidget(self.update_msg_lbl)
-
-        self.update_notes_lbl = QLabel()
-        self.update_notes_lbl.setObjectName("bannerNotes")
-        self.update_notes_lbl.setTextFormat(Qt.PlainText)
-        self.update_notes_lbl.setWordWrap(True)
-        self.update_notes_lbl.hide()
-        ub.addWidget(self.update_notes_lbl)
-
-        ub_actions = QHBoxLayout()
-        ub_actions.setContentsMargins(0, 2, 0, 0)
-        ub_actions.setSpacing(8)
-        self.update_open_btn = QPushButton("공식 릴리스 페이지에서 직접 받기")
-        self.update_open_btn.setObjectName("bannerPrimaryBtn")
-        self.update_open_btn.setCursor(Qt.PointingHandCursor)
-        ub_actions.addWidget(self.update_open_btn)
-
-        self.update_retry_btn = QPushButton("다시 확인")
-        self.update_retry_btn.setObjectName("bannerSecondaryBtn")
-        self.update_retry_btn.setCursor(Qt.PointingHandCursor)
-        ub_actions.addWidget(self.update_retry_btn)
-
-        ub_actions.addStretch()
-        self.update_close_btn = QPushButton("닫기")
-        self.update_close_btn.setObjectName("bannerSecondaryBtn")
-        self.update_close_btn.setCursor(Qt.PointingHandCursor)
-        ub_actions.addWidget(self.update_close_btn)
-        ub.addLayout(ub_actions)
-        self.update_banner.hide()
-        layout.addWidget(self.update_banner)
-
-        # ===== Inline Feedback Banner (validation error / completion / failsafe) =====
-        self.feedback_banner = QFrame()
-        self.feedback_banner.setObjectName("feedbackBanner")
-        fb = QVBoxLayout(self.feedback_banner)
-        fb.setContentsMargins(14, 10, 14, 10)
-        fb.setSpacing(6)
-
-        fb_row = QHBoxLayout()
-        fb_row.setContentsMargins(0, 0, 0, 0)
-        fb_row.setSpacing(8)
-        self.feedback_title_lbl = QLabel()
-        self.feedback_title_lbl.setObjectName("bannerTitle")
-        self.feedback_title_lbl.setTextFormat(Qt.PlainText)
-        fb_row.addWidget(self.feedback_title_lbl)
-        fb_row.addStretch()
-        self.feedback_action_btn = QPushButton("로그 폴더 열기")
-        self.feedback_action_btn.setObjectName("bannerSecondaryBtn")
-        self.feedback_action_btn.setCursor(Qt.PointingHandCursor)
-        self.feedback_action_btn.hide()
-        fb_row.addWidget(self.feedback_action_btn)
-
-        self.feedback_close_btn = QPushButton("닫기")
-        self.feedback_close_btn.setObjectName("clearBtn")
-        self.feedback_close_btn.setCursor(Qt.PointingHandCursor)
-        fb_row.addWidget(self.feedback_close_btn)
-        fb.addLayout(fb_row)
-
-        self.feedback_body_lbl = QLabel()
-        self.feedback_body_lbl.setObjectName("bannerBody")
-        self.feedback_body_lbl.setTextFormat(Qt.PlainText)
-        self.feedback_body_lbl.setWordWrap(True)
-        fb.addWidget(self.feedback_body_lbl)
-        self.feedback_banner.hide()
-        layout.addWidget(self.feedback_banner)
-
-        # ===== Coordinate & Safety card =====
-        coord_card, cc = self._card()
-        cc.addLayout(self._card_header("마우스 좌표 · 안전장치", "F8 키로 현재 위치 고정"))
-
-        coord_grid = QHBoxLayout()
-        coord_grid.setSpacing(12)
-
-        self.live_box = self._coord_box("현재 커서 위치", self._fmt_coord(0, 0))
-        self.live_coord = self.live_box.findChild(QLabel, "coordVal")
-        coord_grid.addWidget(self.live_box)
-
-        self.lock_box = self._coord_box(
-            "클릭할 위치",
-            '<span style="color:#9ca3af;font-weight:600;">미설정</span>',
-            empty_hint="F8 키로 현재 커서 위치를 고정하세요",
-        )
-        self.lock_coord = self.lock_box.findChild(QLabel, "coordVal")
-        self.lock_empty_hint = self.lock_box.findChild(QLabel, "coordEmptyHint")
-        coord_grid.addWidget(self.lock_box)
-        cc.addLayout(coord_grid)
-
-        self.use_locked_cb = ToggleSwitch("고정한 좌표에 클릭해요 (끄면 현재 커서 위치에 클릭해요)")
-        self.use_locked_cb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        cc.addWidget(self.use_locked_cb)
-
-        self.corner_failsafe_cb = ToggleSwitch(
-            "모서리 비상 정지 (실행 중 커서를 화면 네 모서리로 밀면 즉시 중지)"
-        )
-        self.corner_failsafe_cb.setChecked(True)
-        self.corner_failsafe_cb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        cc.addWidget(self.corner_failsafe_cb)
-
-        self.stop_on_move_cb = ToggleSwitch(
-            f"고정 좌표 반복 중 커서 이동 시 즉시 중지 ({CURSOR_MOVE_FAILSAFE_PX}px 이상 이동 시)"
-        )
-        self.stop_on_move_cb.setChecked(True)
-        self.stop_on_move_cb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        cc.addWidget(self.stop_on_move_cb)
-        layout.addWidget(coord_card)
-
-        # ===== Mode card =====
-        mode_card, mc = self._card()
-        self.tabs = QTabWidget()
-        self.tabs.setDocumentMode(True)
-
-        # --- Countdown ---
-        tab1 = QWidget()
-        t1 = QHBoxLayout(tab1)
-        t1.setContentsMargins(2, 12, 2, 2)
-        t1.setSpacing(22)
-        self.countdown_ring = CountdownRing()
-        t1.addWidget(self.countdown_ring, alignment=Qt.AlignTop)
-
-        right_col = QVBoxLayout()
-        right_col.setSpacing(12)
-        lbl_delay = QLabel("딜레이 시간"); lbl_delay.setObjectName("fieldLabel"); lbl_delay.setTextFormat(Qt.PlainText)
-        right_col.addWidget(lbl_delay)
-        delay_row = QHBoxLayout(); delay_row.setSpacing(10)
-        self.delay_h = QSpinBox(); self.delay_h.setRange(0, 99); self.delay_h.setSuffix(" 시간")
-        self.delay_m = QSpinBox(); self.delay_m.setRange(0, 59); self.delay_m.setSuffix(" 분")
-        self.delay_s = QSpinBox(); self.delay_s.setRange(0, 59); self.delay_s.setValue(5); self.delay_s.setSuffix(" 초")
-        for sp in (self.delay_h, self.delay_m, self.delay_s):
-            sp.setAlignment(Qt.AlignCenter)
-            delay_row.addWidget(sp)
-        right_col.addLayout(delay_row)
-
-        self.delay_slider = QSlider(Qt.Horizontal)
-        self.delay_slider.setRange(1, 120)
-        self.delay_slider.setValue(5)
-        right_col.addWidget(self.delay_slider)
-        self.slider_cap = QLabel("간편 조절: 5초")
-        self.slider_cap.setObjectName("hint")
-        self.slider_cap.setTextFormat(Qt.PlainText)
-        right_col.addWidget(self.slider_cap)
-        right_col.addStretch()
-        t1.addLayout(right_col, 1)
-        self.tabs.addTab(tab1, "카운트다운")
-
-        # --- Scheduled ---
-        tab2 = QWidget()
-        t2 = QVBoxLayout(tab2); t2.setContentsMargins(2, 12, 2, 2); t2.setSpacing(12)
-        desc2 = QLabel("정해둔 시각에 정확히 한 번 클릭해요. 정시에 열리는 신청·등록 페이지에 좋아요.")
-        desc2.setObjectName("paneDesc"); desc2.setWordWrap(True); desc2.setTextFormat(Qt.PlainText)
-        t2.addWidget(desc2)
-        dt_row = QHBoxLayout(); dt_row.setSpacing(12)
-        self.schedule_dt = QDateTimeEdit()
-        self.schedule_dt.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
-        self.schedule_dt.setDateTime(QDateTime.currentDateTime().addSecs(60))
-        self.schedule_dt.setCalendarPopup(True)
-        dt_row.addWidget(self.schedule_dt, 3)
-        self.schedule_ms = QSpinBox(); self.schedule_ms.setRange(0, 999); self.schedule_ms.setSuffix(" ms")
-        self.schedule_ms.setAlignment(Qt.AlignCenter)
-        dt_row.addWidget(self.schedule_ms, 1)
-        t2.addLayout(dt_row)
-        self.live_clock_label = QLabel()
-        self.live_clock_label.setObjectName("clockBox")
-        t2.addWidget(self.live_clock_label)
-        t2.addStretch()
-        self.tabs.addTab(tab2, "시간 지정")
-
-        # --- Interval ---
-        tab3 = QWidget()
-        t3 = QVBoxLayout(tab3); t3.setContentsMargins(2, 12, 2, 2); t3.setSpacing(14)
-        desc3 = QLabel(
-            f"멈추거나 지정한 횟수에 도달할 때까지 계속 클릭해요. "
-            f"(안전을 위해 간격 최소 {MIN_INTERVAL_MS}ms, "
-            f"무한 모드도 {MAX_RUNTIME_SECONDS // 60}분 또는 {MAX_TOTAL_CLICKS:,}회에서 자동 정지)"
-        )
-        desc3.setObjectName("paneDesc"); desc3.setWordWrap(True); desc3.setTextFormat(Qt.PlainText)
-        t3.addWidget(desc3)
-
-        intv_row = QHBoxLayout(); intv_row.setSpacing(12)
-        lbl_intv = QLabel("클릭 간격"); lbl_intv.setObjectName("fieldLabel"); lbl_intv.setTextFormat(Qt.PlainText)
-        intv_row.addWidget(lbl_intv, 1)
-        self.interval_val = QSpinBox(); self.interval_val.setRange(1, 999999); self.interval_val.setValue(100)
-        self.interval_val.setAlignment(Qt.AlignCenter)
-        intv_row.addWidget(self.interval_val, 2)
-        self.interval_unit = QComboBox(); self.interval_unit.addItems(["밀리초", "초"])
-        intv_row.addWidget(self.interval_unit, 1)
-        t3.addLayout(intv_row)
-
-        count_row = QHBoxLayout(); count_row.setSpacing(14)
-        lbl_count = QLabel("클릭 횟수"); lbl_count.setObjectName("fieldLabel"); lbl_count.setTextFormat(Qt.PlainText)
-        count_row.addWidget(lbl_count)
-        self.radio_infinite = QRadioButton("무한 반복"); self.radio_infinite.setChecked(True)
-        self.radio_finite = QRadioButton("지정 횟수")
-        self.click_count = QSpinBox(); self.click_count.setRange(1, 999999); self.click_count.setValue(10)
-        self.click_count.setEnabled(False); self.click_count.setFixedWidth(96)
-        self.click_count.setAlignment(Qt.AlignCenter)
-        self.radio_infinite.toggled.connect(lambda c: self.click_count.setEnabled(not c))
-        count_row.addWidget(self.radio_infinite)
-        count_row.addWidget(self.radio_finite)
-        count_row.addWidget(self.click_count)
-        count_row.addStretch()
-        t3.addLayout(count_row)
-        t3.addStretch()
-        self.tabs.addTab(tab3, "반복 클릭")
-
-        mc.addWidget(self.tabs)
-        layout.addWidget(mode_card)
-
-        # ===== Click type card =====
-        click_card, clc = self._card()
-        lbl_click = QLabel("마우스 클릭 종류"); lbl_click.setObjectName("fieldLabel"); lbl_click.setTextFormat(Qt.PlainText)
-        clc.addWidget(lbl_click)
-        self.click_type = QComboBox()
-        self.click_type.addItems(["왼쪽 클릭", "오른쪽 클릭", "왼쪽 더블 클릭"])
-        clc.addWidget(self.click_type)
-        layout.addWidget(click_card)
-
-        # ===== Action buttons =====
-        btn_row = QHBoxLayout(); btn_row.setSpacing(12)
-        self.start_btn = QPushButton("예약 · 시작   F9")
-        self.start_btn.setObjectName("startBtn")
-        self.start_btn.setCursor(Qt.PointingHandCursor)
-        self.stop_btn = QPushButton("비상 정지   F10")
-        self.stop_btn.setObjectName("stopBtn")
-        self.stop_btn.setProperty("running", False)
-        self.stop_btn.setCursor(Qt.PointingHandCursor)
-        btn_row.addWidget(self.start_btn, 2)
-        btn_row.addWidget(self.stop_btn, 1)
-        layout.addLayout(btn_row)
-
-        # ===== Status row =====
-        status_card, sc = self._card()
-        sc.setContentsMargins(16, 12, 16, 12)
-        status_row = QHBoxLayout()
-        lbl_status = QLabel("상태"); lbl_status.setObjectName("fieldLabel"); lbl_status.setTextFormat(Qt.PlainText)
-        status_row.addWidget(lbl_status)
-        ver_lbl = QLabel(f"v{APP_VERSION}")
-        ver_lbl.setObjectName("hint")
-        ver_lbl.setTextFormat(Qt.PlainText)
-        status_row.addWidget(ver_lbl)
-        status_row.addStretch()
-        self.check_update_btn = QPushButton("업데이트 확인")
-        self.check_update_btn.setObjectName("clearBtn")
-        self.check_update_btn.setCursor(Qt.PointingHandCursor)
-        status_row.addWidget(self.check_update_btn)
-        self.status_badge = QLabel()
-        self.status_badge.setObjectName("statusBadge")
-        self.status_badge.setTextFormat(Qt.PlainText)
-        self._update_status("대기 중 (IDLE)")
-        status_row.addWidget(self.status_badge)
-        sc.addLayout(status_row)
-        layout.addWidget(status_card)
-
-        # ===== Console / log =====
-        log_card, lg = self._card()
-        log_head = QHBoxLayout(); log_head.setContentsMargins(0, 0, 0, 0)
-        lbl_log = QLabel("실시간 로그"); lbl_log.setObjectName("cardTitle"); lbl_log.setTextFormat(Qt.PlainText)
-        lbl_log.setStyleSheet("font-size:13px; font-weight:600;")
-        log_head.addWidget(lbl_log)
-        log_head.addStretch()
-        self.open_log_btn = QPushButton("폴더 열기"); self.open_log_btn.setObjectName("clearBtn")
-        self.open_log_btn.setCursor(Qt.PointingHandCursor)
-        log_head.addWidget(self.open_log_btn)
-        self.clear_btn = QPushButton("비우기"); self.clear_btn.setObjectName("clearBtn")
-        self.clear_btn.setCursor(Qt.PointingHandCursor)
-        log_head.addWidget(self.clear_btn)
-        lg.addLayout(log_head)
-        self.log_box = QTextEdit()
-        self.log_box.setObjectName("logBox")
-        self.log_box.setReadOnly(True)
-        self.log_box.setMinimumHeight(140)
-        # 무한 반복 클릭 시 로그가 끝없이 쌓이지 않도록 최근 N줄만 유지
-        self.log_box.document().setMaximumBlockCount(500)
-        lg.addWidget(self.log_box)
-        layout.addWidget(log_card)
-        self._append_log("싹싹김치 매크로를 불러왔어요. F8로 좌표를 고정하거나 F9로 바로 시작할 수 있어요.", "system")
+        self._append_log("F8로 클릭할 위치를 고정하거나 F9로 바로 시작할 수 있어요.", "system")
         if IS_MACOS:
             self._append_log(
                 "[macOS] 단축키와 클릭이 동작하려면 시스템 설정 > 개인정보 보호 및 보안에서 "
                 "'손쉬운 사용'과 '입력 모니터링' 권한을 이 앱에 허용해 주세요.", "warning"
             )
 
-        # ===== Hotkey & Failsafe guide =====
-        keys_card, kc = self._card()
-        lbl_keys = QLabel("단축키 · 비상 정지"); lbl_keys.setObjectName("cardTitle"); lbl_keys.setTextFormat(Qt.PlainText)
-        lbl_keys.setStyleSheet("font-size:13px; font-weight:600;")
-        kc.addWidget(lbl_keys)
-        for key, desc in (("F8", "현재 커서 위치로 좌표 고정"),
-                          ("F9", "매크로 예약 · 실행"),
-                          ("F10", "매크로 비상 정지"),
-                          ("모서리", f"실행 중 커서를 화면 네 모서리({CORNER_FAILSAFE_MARGIN_PX}px 이내)로 밀면 즉시 정지"),
-                          ("커서 이동", f"고정 좌표 반복 중 커서를 {CURSOR_MOVE_FAILSAFE_PX}px 이상 움직이면 즉시 정지")):
-            kc.addLayout(self._key_row(key, desc))
-        if IS_MACOS:
-            mac_hint = QLabel("macOS에서는 Fn 키와 함께 누르거나, 시스템 설정 > 키보드에서 "
-                              "'F1, F2 등의 키를 표준 기능 키로 사용'을 켜 주세요.")
-            mac_hint.setObjectName("hint")
-            mac_hint.setTextFormat(Qt.PlainText)
-            mac_hint.setWordWrap(True)
-            kc.addWidget(mac_hint)
-        layout.addWidget(keys_card)
+        # 초점이 없는 입력 위젯 위에서 굴린 휠이 설정값을 바꾸지 않고 페이지를 스크롤하도록 보호한다.
+        for inp, name in (
+            (self.delay_h, "기다릴 시간, 시간"),
+            (self.delay_m, "기다릴 시간, 분"),
+            (self.delay_s, "기다릴 시간, 초"),
+            (self.delay_slider, "기다릴 시간 간편 조절"),
+            (self.schedule_dt, "클릭할 날짜와 시각"),
+            (self.schedule_ms, "클릭할 시각, 밀리초"),
+            (self.interval_val, "클릭 간격"),
+            (self.interval_unit, "클릭 간격 단위"),
+            (self.click_count, "클릭 횟수"),
+            (self.click_type, "클릭 종류"),
+        ):
+            inp.setAccessibleName(name)
+            inp.setFocusPolicy(Qt.StrongFocus)
+            inp.installEventFilter(self._wheel_guard)
 
-        # ===== Recommended tool inline banner (neutral tone, HTTPS offcut.dev only) =====
-        self.promo_banner = QFrame()
-        self.promo_banner.setObjectName("promoBanner")
-        self.promo_banner.setStyleSheet(
-            "QFrame#promoBanner{background:#1b2230;border:1px solid #2d3748;border-radius:12px;}"
+        self._edge_grips = EdgeGrips(self) if self._frameless else None
+        self.init_focus_ring()
+        self._update_status("대기 중 (IDLE)")
+
+    def _build_header(self) -> QWidget:
+        self.header = HeaderBar(movable=self._frameless)
+        row = QHBoxLayout(self.header)
+        row.setContentsMargins(16, 0, 8, 0)
+        row.setSpacing(0)
+        mark = QLabel()
+        mark.setTextFormat(Qt.PlainText)
+        mark.setPixmap(app_icon().pixmap(26, 26))
+        row.addWidget(mark)
+        row.addSpacing(8)
+        row.addWidget(plain_label(APP_NAME, "appName"))
+        row.addStretch(1)
+        self.check_update_btn = ThemedIconButton("refresh", "업데이트 확인", label="업데이트 확인", size=16)
+        row.addWidget(self.check_update_btn)
+        if self._frameless:
+            row.addSpacing(4)
+            self.min_btn = ThemedIconButton("min", name="iconBtn", label="최소화")
+            self.max_btn = ThemedIconButton("max", name="iconBtn", label="최대화", size=16)
+            self.close_btn = ThemedIconButton("close", name="iconBtn", label="닫기")
+            for button, handler in (
+                (self.min_btn, self.showMinimized),
+                (self.max_btn, self.toggle_maximized),
+                (self.close_btn, self.close),
+            ):
+                button.setFixedSize(42, 36)
+                button.clicked.connect(lambda _c=False, fn=handler: fn())
+                row.addWidget(button)
+        return self.header
+
+    def _build_hero(self) -> QWidget:
+        """지금 상태를 가장 크게 보여 주는 자리. 실행 중에는 방식 단추 자리에 멈추는 방법이 나온다."""
+        self.hero = QFrame()
+        self.hero.setObjectName("hero")
+        self._hero_row = QHBoxLayout(self.hero)
+        self._hero_row.setSpacing(16)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        self._hero_col = col
+        self._hero_row.addLayout(col, 1)
+
+        self.hero_text = HeroText()
+        col.addWidget(self.hero_text)
+        # 앞은 '지금 벌어지는 일', 뒤는 '시작하면 할 일'. 한 번에 하나만 보인다.
+        self.status_badge = plain_label(name="statusBadge", wrap=True)
+        self.hero_sub = plain_label(name="heroSub", wrap=True)
+        col.addWidget(self.status_badge)
+        col.addWidget(self.hero_sub)
+        self._hero_gap_a = QSpacerItem(0, 10)
+        col.addItem(self._hero_gap_a)
+        self.countdown_ring = RunProgress()
+        col.addWidget(self.countdown_ring)
+        self._hero_gap_b = QSpacerItem(0, 12)
+        col.addItem(self._hero_gap_b)
+
+        self.mode_bar = QWidget()
+        self.mode_bar.setFixedHeight(40)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.mode_buttons: list[QPushButton] = []
+        for index, name in enumerate(MODE_NAMES):
+            button = QPushButton(name)
+            button.setObjectName("modeBtn")
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            self.mode_group.addButton(button, index)
+            self.mode_buttons.append(button)
+        self.mode_bar.setLayout(row_layout(*self.mode_buttons))
+        col.addWidget(self.mode_bar)
+
+        self.sticky_bar_wrap = QWidget()
+        sticky = QVBoxLayout(self.sticky_bar_wrap)
+        sticky.setContentsMargins(0, 0, 0, 0)
+        sticky.setSpacing(10)
+
+        self.panic_bar = QFrame()
+        self.panic_bar.setObjectName("panicBar")
+        self.panic_bar.setMinimumHeight(40)
+        self.panic_key_lbl = plain_label("F10", "kbd")
+        self.panic_desc_lbl = plain_label(name="keyDesc", wrap=True)
+        panic_row = QHBoxLayout(self.panic_bar)
+        panic_row.setContentsMargins(0, 0, 0, 0)
+        panic_row.setSpacing(10)
+        panic_row.addWidget(self.panic_key_lbl)
+        panic_row.addWidget(self.panic_desc_lbl, 1)
+        self.panic_bar.hide()
+        sticky.addWidget(self.panic_bar)
+
+        self.hotkey_banner = QFrame()
+        self.hotkey_banner.setObjectName("hotkeyBanner")
+        self.hotkey_banner.setProperty("level", "warning")
+        hb = QVBoxLayout(self.hotkey_banner)
+        hb.setContentsMargins(16, 6, 8, 6)
+        hb.setSpacing(2)
+        self.hotkey_title_lbl = plain_label("단축키 F8~F10을 쓸 수 없어요", "bannerTitle", wrap=True)
+        self.hotkey_retry_btn = QPushButton("다시 연결")
+        self.hotkey_retry_btn.setObjectName("bannerSecondaryBtn")
+        self.hotkey_close_btn = ThemedIconButton("close", name="iconBtn", label="단축키 안내 닫기", size=16)
+        self.hotkey_close_btn.setFixedSize(36, 36)
+        hb_row = row_layout(self.hotkey_title_lbl, self.hotkey_retry_btn, self.hotkey_close_btn, spacing=4, stretch=False)
+        hb_row.setStretch(0, 1)
+        hb.addLayout(hb_row)
+        self.hotkey_body_lbl = plain_label(name="bannerBody", wrap=True)
+        self.hotkey_body_lbl.setContentsMargins(0, 0, 8, 6)
+        hb.addWidget(self.hotkey_body_lbl)
+        self.hotkey_banner.hide()
+        sticky.addWidget(self.hotkey_banner)
+        self.sticky_bar_wrap.hide()
+        col.addWidget(self.sticky_bar_wrap)
+
+        self.hero_picture = PictureLabel(resource_path(os.path.join("assets", "ui", "character.png")))
+        self._hero_row.addWidget(self.hero_picture, 0, Qt.AlignVCenter)
+        return self.hero
+
+    def _build_notices(self, layout: QVBoxLayout):
+        # ===== 업데이트 안내 =====
+        self.update_banner = QFrame()
+        self.update_banner.setObjectName("updateBanner")
+        ub = QVBoxLayout(self.update_banner)
+        ub.setContentsMargins(16, 12, 16, 14)
+        ub.setSpacing(8)
+        self.update_title_lbl = plain_label(name="bannerTitle", wrap=True)
+        self.update_close_btn = ThemedIconButton("close", name="iconBtn", label="업데이트 안내 닫기", size=16)
+        self.update_close_btn.setFixedSize(36, 36)
+        head = row_layout(self.update_title_lbl, self.update_close_btn, stretch=False)
+        head.setStretch(0, 1)
+        ub.addLayout(head)
+        self.update_reason_lbl = plain_label(name="bannerReason", wrap=True)
+        ub.addWidget(self.update_reason_lbl)
+        self.update_msg_lbl = plain_label(name="bannerBody", wrap=True)
+        ub.addWidget(self.update_msg_lbl)
+        self.update_notes_lbl = plain_label(name="bannerNotes", wrap=True)
+        self.update_notes_lbl.hide()
+        ub.addWidget(self.update_notes_lbl)
+
+        self.update_open_btn = QPushButton("공식 릴리스 페이지에서 직접 받기")
+        self.update_open_btn.setObjectName("bannerPrimaryBtn")
+        ub.addWidget(self.update_open_btn)
+        self.update_retry_btn = QPushButton("다시 확인")
+        self.update_snooze_btn = QPushButton(f"{SNOOZE_DAYS}일 동안 안 보기")
+        self.update_skip_btn = QPushButton("이 버전 건너뛰기")
+        for button in (self.update_retry_btn, self.update_snooze_btn, self.update_skip_btn):
+            button.setObjectName("bannerSecondaryBtn")
+        # '다시 확인'은 늘 쓰는 줄, 쉬기와 건너뛰기는 미룰 수 있는 안내에서만 보이는 묶음이다.
+        self.update_suppress_row = QWidget()
+        self.update_suppress_row.setLayout(
+            row_layout(self.update_snooze_btn, self.update_skip_btn, spacing=6, stretch=False)
         )
-        al = QHBoxLayout(self.promo_banner)
-        al.setContentsMargins(14, 11, 14, 11)
-        al.setSpacing(11)
-        badge = QLabel("O")
-        badge.setTextFormat(Qt.PlainText)
-        badge.setFixedSize(34, 34)
-        badge.setAlignment(Qt.AlignCenter)
-        badge.setStyleSheet(
-            "background:#ff6b35;color:#fff;border-radius:9px;font-size:17px;font-weight:900;"
+        self.update_suppress_row.layout().setContentsMargins(0, 0, 0, 0)
+        ub.addLayout(row_layout(self.update_retry_btn, self.update_suppress_row, spacing=6))
+        self.update_suppress_row.hide()
+        self.update_banner.hide()
+        layout.addWidget(self.update_banner)
+
+        # ===== 오류 · 완료 · 안전 정지 안내 =====
+        self.feedback_banner = QFrame()
+        self.feedback_banner.setObjectName("feedbackBanner")
+        fb = QVBoxLayout(self.feedback_banner)
+        fb.setContentsMargins(16, 8, 10, 14)
+        fb.setSpacing(2)
+        self.feedback_title_lbl = plain_label(name="bannerTitle", wrap=True)
+        self.feedback_close_btn = ThemedIconButton("close", name="iconBtn", label="안내 닫기", size=16)
+        self.feedback_close_btn.setFixedSize(36, 36)
+        fb_row = row_layout(self.feedback_title_lbl, self.feedback_close_btn, stretch=False)
+        fb_row.setStretch(0, 1)
+        fb.addLayout(fb_row)
+        self.feedback_body_lbl = plain_label(name="bannerBody", wrap=True)
+        fb.addWidget(self.feedback_body_lbl)
+        self.feedback_action_btn = QPushButton("로그 폴더 열기")
+        self.feedback_action_btn.setObjectName("bannerSecondaryBtn")
+        self.feedback_action_btn.hide()
+        action_row = row_layout(self.feedback_action_btn)
+        action_row.setContentsMargins(0, 6, 0, 0)
+        fb.addLayout(action_row)
+        self.feedback_banner.hide()
+        layout.addWidget(self.feedback_banner)
+
+        for button in (
+            self.update_open_btn, self.update_retry_btn, self.update_snooze_btn, self.update_skip_btn,
+            self.feedback_action_btn, self.hotkey_retry_btn,
+        ):
+            button.setCursor(Qt.PointingHandCursor)
+
+    def _build_settings_page(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setObjectName("scroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setFocusPolicy(Qt.NoFocus)
+        scroll.setMinimumSize(1, 1)
+        self.scroll_area = scroll
+        self._wheel_guard = _NoWheelUnlessFocusedFilter(scroll, self)
+
+        page = QWidget()
+        page.setObjectName("page")
+        scroll.setWidget(page)
+        layout = QVBoxLayout(page)
+        layout.setSpacing(6)
+        # 초점선(5px)이 잘리지 않게 왼쪽도 조금 띄운다.
+        layout.setContentsMargins(6, 10, 12, 12)
+        self._page_layout = layout
+        self._build_notices(layout)
+
+        # ===== 클릭 설정 =====
+        title = plain_label("클릭 설정", "sectionTitle")
+        title.setContentsMargins(0, 8, 0, 0)  # 위에 안내 카드가 떠도 붙어 보이지 않게
+        layout.addWidget(title)
+        self.lock_coord = plain_label("미설정", "coordVal")
+        self.live_coord = plain_label("지금 커서 " + self._fmt_coord(0, 0), "liveVal")
+        self.lock_empty_hint = plain_label("커서를 옮기고 F8 키를 눌러 고정하세요", "coordEmptyHint", wrap=True)
+        self.lock_box = QWidget()
+        names = QVBoxLayout()
+        names.setSpacing(1)
+        names.addWidget(plain_label("클릭할 위치", "fieldLabel"))
+        names.addWidget(self.live_coord)
+        pos_row = QHBoxLayout()
+        pos_row.setContentsMargins(0, 0, 0, 0)
+        pos_row.setSpacing(12)
+        pos_row.addLayout(names, 1)
+        pos_row.addWidget(self.lock_coord)
+        key = plain_label("F8", "kbd")
+        key.setProperty("onPage", True)
+        pos_row.addWidget(key)
+        lock_col = QVBoxLayout(self.lock_box)
+        lock_col.setContentsMargins(0, 6, 0, 6)
+        lock_col.setSpacing(2)
+        lock_col.addLayout(pos_row)
+        lock_col.addWidget(self.lock_empty_hint)
+        layout.addWidget(self.lock_box)
+        self.use_locked_cb = ToggleSwitch("고정한 좌표에 클릭해요", "끄면 커서가 있는 곳에 클릭해요")
+        layout.addWidget(self.use_locked_cb)
+        layout.addWidget(rule_line())
+
+        self.tabs = PageStack()
+        self.tabs.addPage(self._build_countdown_pane())
+        self.tabs.addPage(self._build_schedule_pane())
+        self.tabs.addPage(self._build_interval_pane())
+        layout.addWidget(self.tabs)
+
+        layout.addWidget(rule_line())
+        self.click_type = QComboBox()
+        self.click_type.addItems(["왼쪽 클릭", "오른쪽 클릭", "왼쪽 더블 클릭"])
+        self.click_type.setMinimumWidth(156)
+        layout.addLayout(self._field_row("클릭 종류", self.click_type))
+
+        # ===== 멈추는 방법 =====
+        layout.addSpacing(16)
+        layout.addWidget(plain_label("저절로 멈추기", "sectionTitle"))
+        self.corner_failsafe_cb = ToggleSwitch(
+            "모서리 비상 정지", "실행 중 커서를 화면 네 모서리로 밀면 바로 멈춰요"
         )
-        al.addWidget(badge)
-        ad_txt = QVBoxLayout()
-        ad_txt.setSpacing(3)
-        ad_head = QHBoxLayout()
-        ad_head.setContentsMargins(0, 0, 0, 0)
-        ad_head.setSpacing(6)
-        self.promo_title_lbl = QLabel("OFFCUT STUDIO")
-        self.promo_title_lbl.setTextFormat(Qt.PlainText)
-        self.promo_title_lbl.setStyleSheet("color:#ffffff;font-size:12.5px;font-weight:800;background:transparent;")
-        ad_head.addWidget(self.promo_title_lbl)
-        self.promo_tag_lbl = QLabel("추천 도구")
-        self.promo_tag_lbl.setTextFormat(Qt.PlainText)
-        self.promo_tag_lbl.setStyleSheet(
-            "color:#ffd3bd;background:#2b354b;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:600;"
+        self.corner_failsafe_cb.setChecked(True)
+        layout.addWidget(self.corner_failsafe_cb)
+        layout.addWidget(rule_line())
+        self.stop_on_move_cb = ToggleSwitch(
+            "커서를 움직이면 정지",
+            f"고정한 좌표에서 반복할 때 커서를 {CURSOR_MOVE_FAILSAFE_PX}px 이상 움직이면 바로 멈춰요",
         )
-        ad_head.addWidget(self.promo_tag_lbl)
-        ad_head.addStretch()
-        ad_txt.addLayout(ad_head)
-        self.promo_desc_lbl = QLabel("긴 영상, 컷만 빠르게 뽑는 프리미어 편집 가속기")
-        self.promo_desc_lbl.setTextFormat(Qt.PlainText)
-        self.promo_desc_lbl.setStyleSheet("color:#cdd3e2;font-size:11.5px;background:transparent;")
-        ad_txt.addWidget(self.promo_desc_lbl)
-        al.addLayout(ad_txt, 1)
+        self.stop_on_move_cb.setChecked(True)
+        layout.addWidget(self.stop_on_move_cb)
 
-        self.promo_open_btn = QPushButton("보러가기")
-        self.promo_open_btn.setCursor(Qt.PointingHandCursor)
-        self.promo_open_btn.setStyleSheet(
-            "background:#ff6b35;color:#fff;border:none;border-radius:13px;"
-            "padding:7px 14px;font-size:12px;font-weight:700;"
-        )
-        al.addWidget(self.promo_open_btn)
+        # ===== 업데이트 =====
+        layout.addSpacing(16)
+        version = plain_label(f"v{APP_VERSION}", "hint")
+        layout.addLayout(row_layout(plain_label("업데이트", "sectionTitle"), version))
+        self.auto_update_cb = ToggleSwitch("시작 시 업데이트 확인")
+        self.auto_update_cb.setChecked(self._update_prefs.auto_check_enabled)
+        self.auto_update_cb.setAccessibleDescription("꺼도 안전 확인을 위해 한 번 접속합니다")
+        layout.addWidget(self.auto_update_cb)
+        self.auto_update_note_lbl = plain_label("꺼도 안전 확인을 위해 한 번 접속합니다", "hint", wrap=True)
+        layout.addWidget(self.auto_update_note_lbl)
+        layout.addSpacing(16)
+        return scroll
 
-        self.promo_hide_btn = QPushButton("숨기기")
-        self.promo_hide_btn.setCursor(Qt.PointingHandCursor)
-        self.promo_hide_btn.setToolTip("이번 실행에서 추천 배너 숨기기")
-        self.promo_hide_btn.setStyleSheet(
-            "background:transparent;color:#9ca3af;border:none;padding:4px 6px;font-size:11px;font-weight:500;"
-        )
-        al.addWidget(self.promo_hide_btn)
-        layout.addWidget(self.promo_banner)
-
-        layout.addStretch()
-
-    def _coord_box(self, label, value_html, empty_hint=None):
-        box = QFrame(); box.setObjectName("coordBox")
-        v = QVBoxLayout(box); v.setContentsMargins(13, 11, 13, 11); v.setSpacing(6)
-        lab = QLabel(label); lab.setObjectName("coordLabel"); lab.setTextFormat(Qt.PlainText)
-        val = QLabel(value_html); val.setObjectName("coordVal"); val.setTextFormat(Qt.RichText)
-        v.addWidget(lab); v.addWidget(val)
-        if empty_hint:
-            eh = QLabel(empty_hint)
-            eh.setObjectName("coordEmptyHint")
-            eh.setTextFormat(Qt.PlainText)
-            eh.setWordWrap(True)
-            v.addWidget(eh)
-        return box
-
-    def _key_row(self, key, desc):
-        row = QHBoxLayout(); row.setSpacing(12)
-        k = QLabel(key); k.setObjectName("kbd"); k.setAlignment(Qt.AlignCenter); k.setTextFormat(Qt.PlainText)
-        k.setMinimumWidth(52)
-        d = QLabel(desc); d.setObjectName("keyDesc"); d.setTextFormat(Qt.PlainText); d.setWordWrap(True)
-        row.addWidget(k); row.addWidget(d, 1)
+    @staticmethod
+    def _field_row(name: str, *widgets: QWidget, spacing: int = 8) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 3, 0, 3)
+        row.setSpacing(spacing)
+        row.addWidget(plain_label(name, "fieldLabel"))
+        row.addStretch(1)
+        for w in widgets:
+            row.addWidget(w)
         return row
+
+    @staticmethod
+    def _pane() -> tuple[QWidget, QVBoxLayout]:
+        pane = QWidget()
+        col = QVBoxLayout(pane)
+        col.setContentsMargins(0, 2, 0, 2)
+        col.setSpacing(6)
+        return pane, col
+
+    def _build_countdown_pane(self) -> QWidget:
+        pane, col = self._pane()
+        self.slider_cap = plain_label("간편 조절: 5초", "hint")
+        col.addLayout(row_layout(plain_label("기다릴 시간", "fieldLabel"), stretch=True))
+        self.delay_h = QSpinBox(); self.delay_h.setRange(0, 99); self.delay_h.setSuffix(" 시간")
+        self.delay_m = QSpinBox(); self.delay_m.setRange(0, 59); self.delay_m.setSuffix(" 분")
+        self.delay_s = QSpinBox(); self.delay_s.setRange(0, 59); self.delay_s.setValue(5); self.delay_s.setSuffix(" 초")
+        col.addLayout(row_layout(self.delay_h, self.delay_m, self.delay_s, stretch=False))
+        self.delay_slider = QSlider(Qt.Horizontal)
+        self.delay_slider.setRange(1, 120)
+        self.delay_slider.setValue(5)
+        col.addWidget(self.delay_slider)
+        col.addWidget(self.slider_cap)
+        return pane
+
+    def _build_schedule_pane(self) -> QWidget:
+        pane, col = self._pane()
+        col.addWidget(plain_label("클릭할 시각", "fieldLabel"))
+        self.schedule_dt = QDateTimeEdit()
+        self.schedule_dt.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+        self.schedule_dt.setDateTime(_whole_second_qdatetime(QDateTime.currentDateTime().addSecs(60)))
+        self.schedule_dt.setCalendarPopup(True)
+        self.schedule_ms = QSpinBox(); self.schedule_ms.setRange(0, 999); self.schedule_ms.setSuffix(" ms")
+        self.schedule_ms.setFixedWidth(104)
+        row = row_layout(self.schedule_dt, self.schedule_ms, stretch=False)
+        row.setStretch(0, 1)
+        col.addLayout(row)
+        self.live_clock_label = plain_label(name="clockBox")
+        col.addWidget(self.live_clock_label)
+        col.addWidget(plain_label(
+            "정해 둔 시각에 정확히 한 번 클릭해요. 정시에 열리는 신청·등록 페이지에 좋아요.", "paneDesc", wrap=True
+        ))
+        return pane
+
+    def _build_interval_pane(self) -> QWidget:
+        pane, col = self._pane()
+        self.interval_val = QSpinBox(); self.interval_val.setRange(1, 999999); self.interval_val.setValue(100)
+        self.interval_val.setFixedWidth(112)
+        self.interval_unit = QComboBox(); self.interval_unit.addItems(["밀리초", "초"])
+        self.interval_unit.setFixedWidth(106)
+        col.addLayout(self._field_row("클릭 간격", self.interval_val, self.interval_unit))
+        col.addWidget(rule_line())
+        self.radio_infinite = QRadioButton("무한 반복"); self.radio_infinite.setChecked(True)
+        self.radio_finite = QRadioButton("지정 횟수")
+        for radio in (self.radio_infinite, self.radio_finite):
+            radio.setCursor(Qt.PointingHandCursor)
+            radio.focus_radius = 18.0
+        self.click_count = QSpinBox(); self.click_count.setRange(1, 999999); self.click_count.setValue(10)
+        self.click_count.setEnabled(False); self.click_count.setFixedWidth(108)
+        self.click_count.setSuffix(" 회")
+        self.radio_infinite.toggled.connect(lambda c: self.click_count.setEnabled(not c))
+        col.addLayout(self._field_row("클릭 횟수", self.radio_infinite, self.radio_finite, self.click_count, spacing=6))
+        col.addWidget(plain_label(
+            f"간격은 {MIN_INTERVAL_MS}ms부터. 무한 반복도 {MAX_RUNTIME_SECONDS // 60}분이나 "
+            f"{MAX_TOTAL_CLICKS:,}회에서 멈춰요.", "paneDesc", wrap=True
+        ))
+        return pane
+
+    def _build_action_footer(self) -> QWidget:
+        self.action_footer = QFrame()
+        self.action_footer.setObjectName("actionFooter")
+        self._action_row = QHBoxLayout(self.action_footer)
+        self._action_row.setSpacing(10)
+        self.start_btn = ThemedIconButton("play", "예약 · 시작   F9", name="startBtn", size=17)
+        self.stop_btn = ThemedIconButton("stop", "비상 정지   F10", name="stopBtn", size=17)
+        self.stop_btn.setProperty("running", False)
+        # 정지 단추는 늘 같은 자리에 하나만 둔다. 실행 안내(panic_bar)가 가리키는 단추도 이것이다.
+        self.panic_stop_btn = self.stop_btn
+        self._action_row.addWidget(self.start_btn, 1)
+        self._action_row.addWidget(self.stop_btn, 1)
+        return self.action_footer
+
+    def _build_side_panel(self) -> QWidget:
+        """단축키 안내와 기록. 넓으면 오른쪽, 좁으면 설정 아래로 간다."""
+        side = QWidget()
+        col = QVBoxLayout(side)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(8)
+
+        guide = QFrame()
+        guide.setObjectName("guideBox")
+        gc = QVBoxLayout(guide)
+        gc.setContentsMargins(16, 14, 16, 14)
+        gc.setSpacing(10)
+        keys = row_layout(spacing=6, stretch=False)
+        for key, desc in (("F8", "위치 고정"), ("F9", "시작"), ("F10", "비상 정지")):
+            keys.addWidget(plain_label(key, "kbd"))
+            keys.addWidget(plain_label(desc, "keyDesc"))
+            keys.addSpacing(6)
+        keys.addStretch(1)
+        gc.addLayout(keys)
+        gc.addWidget(plain_label("다른 창을 쓰는 중에도 눌러요.", "hint", wrap=True))
+        if IS_MACOS:
+            gc.addWidget(plain_label(
+                "macOS에서는 Fn 키와 함께 누르거나, 시스템 설정 > 키보드에서 "
+                "'F1, F2 등의 키를 표준 기능 키로 사용'을 켜 주세요.", "hint", wrap=True
+            ))
+        col.addWidget(guide)
+
+        self.open_log_btn = ThemedIconButton("folder", "폴더 열기", size=17)
+        self.clear_btn = ThemedIconButton("trash", "비우기", size=17)
+        head = row_layout(plain_label("실시간 로그", "sectionTitle"), spacing=2)
+        head.addWidget(self.open_log_btn)
+        head.addWidget(self.clear_btn)
+        head.setContentsMargins(0, 8, 0, 0)
+        col.addLayout(head)
+        self.log_box = QTextEdit()
+        self.log_box.setObjectName("logBox")
+        self.log_box.setReadOnly(True)
+        self.log_box.setAccessibleName("실시간 로그")
+        self.log_box.setMinimumHeight(60)
+        # 무한 반복 클릭 시 로그가 끝없이 쌓이지 않도록 최근 N줄만 유지
+        self.log_box.document().setMaximumBlockCount(LOG_LINES)
+        self.log_box.document().setDocumentMargin(0)
+        col.addWidget(self.log_box, 1)
+        return side
+
+    # ─── 창 크기에 맞추기 ───
+    def _apply_responsive(self):
+        """넓으면 두 칸, 좁으면 한 칸. 낮아질수록 그림과 큰 글자부터 줄여 설정 자리를 지킨다."""
+        root = self.centralWidget()
+        if root is None or not hasattr(self, "promo_footer"):
+            return
+        cw, ch = root.width(), root.height()
+        if cw <= 0 or ch <= 0:
+            return
+        wide = cw >= WIDE_LAYOUT_W
+        # 좁으면 앱 이름이 잘리지 않게 업데이트 단추를 그림만 남긴다.
+        self._refresh_update_btn()
+        level = 2 if ch >= 640 else 1 if ch >= 470 else 0
+        side = max(36 if wide else 18, (cw - CONTENT_MAX_W) // 2)
+
+        self.header.setFixedHeight(52 if level else 42)
+        self._hero_row.setContentsMargins(side, (2, 4, 10)[level], side, (6, 10, 18)[level])
+        self.hero_text.set_size((20, 30, 44 if cw >= 560 else 34)[level])
+        self._hero_gap_a.changeSize(0, (3, 6, 10)[level])
+        self._hero_gap_b.changeSize(0, (4, 8, 12)[level])
+        self._hero_col.invalidate()
+        self.hero_picture.set_height((0, 92, 150 if wide else 112)[level] if cw >= 480 else (0, 64, 84)[level])
+        self._low_window = level == 0
+        self.hotkey_body_lbl.setVisible(level > 0)
+        set_property(self.action_footer, "compact", level == 0)
+        self._refresh_hero()
+
+        if wide != self._side_in_body:
+            self._side_in_body = wide
+            if wide:
+                self._page_layout.removeWidget(self.side_panel)
+                self._body_row.addWidget(self.side_panel, 1)
+            else:
+                self._body_row.removeWidget(self.side_panel)
+                self._page_layout.addWidget(self.side_panel)
+            self.side_panel.setMinimumHeight(0 if wide else 320)
+            self.side_panel.show()
+        elif not wide:
+            self.side_panel.setMinimumHeight(320)
+        self.side_panel.layout().setContentsMargins(0, 18 if wide else 8, 0, 12 if wide else 0)
+        # 스크롤 자리는 초점선과 막대 몫으로 왼쪽 6, 오른쪽 12를 안에 갖고 있다.
+        self._body_row.setContentsMargins(side - 6, 0, side if wide else max(0, side - 12), 0)
+        self._action_row.setContentsMargins(6, (4, 8, 12)[level], 22, (6, 10, 16)[level])
+        self._update_promo_banner_height()
+
+    def _refresh_update_btn(self):
+        busy = not self.check_update_btn.isEnabled()
+        text = "" if self.centralWidget().width() < 480 else "확인 중…" if busy else "업데이트 확인"
+        if self.check_update_btn.text() != text:
+            self.check_update_btn.setText(text)
+            self.check_update_btn.refresh_icon()
+
+    def _update_promo_banner_height(self):
+        root = self.centralWidget()
+        if not hasattr(self, "promo_banner") or root is None:
+            return
+        tall = root.height() >= 640
+        self._promo_layout.setContentsMargins(16, 8 if tall else 4, 16, 8 if tall else 4)
+        room = max(200, (root.width() or self.width()) - 32)
+        # 낮은 화면에서는 배너를 가장 낮은 높이로 두어 설정 영역을 확보한다.
+        h = self.promo_banner.target_height_for_width(room - self.promo_banner.ad_room()) if tall else OFFCUT_BANNER_MIN_H
+        w = min(room, self.promo_banner.ad_room() + round(h * self.promo_banner.aspect))
+        if (self.promo_banner.width(), self.promo_banner.height()) != (w, h):
+            self.promo_banner.setFixedSize(w, h)
+
+    def toggle_maximized(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    # ─── 상태 자리 ───
+    def _plan_text(self) -> str:
+        """지금 설정으로 시작하면 무엇을 하는지 한 줄로 적는다."""
+        kind = self.click_type.currentText()
+        where = "고정한 위치" if self.use_locked_cb.isChecked() else "커서가 있는 곳"
+        mode = self.tabs.currentIndex()
+        if mode == 0:
+            parts = [(self.delay_h.value(), "시간"), (self.delay_m.value(), "분"), (self.delay_s.value(), "초")]
+            when = " ".join(f"{n}{unit}" for n, unit in parts if n) or "0초"
+            return f"{when} 뒤 {where}에 {kind} 한 번"
+        if mode == 1:
+            at = self.schedule_dt.dateTime().toString("M월 d일 HH:mm:ss")
+            ms = f".{self.schedule_ms.value():03d}" if self.schedule_ms.value() else ""
+            return f"{at}{ms}에 {where}에 {kind} 한 번"
+        unit = self.interval_unit.currentText()
+        count = "계속" if self.radio_infinite.isChecked() else f"{self.click_count.value():,}번"
+        return f"{self.interval_val.value():,}{unit}마다 {where}에 {kind} {count}"
+
+    def _refresh_hero(self):
+        """상태 글과 실행 여부로 큰 글자를 정한다. 동작에는 관여하지 않는다."""
+        if not hasattr(self, "tabs") or not hasattr(self, "start_btn"):
+            return
+        text, state = self._status_text, self._status_state
+        detail = ""
+        if self._killswitch_active:
+            title = "사용 중지"
+        elif self._ui_running and self._run_mode == 0:
+            title = "카운트다운"
+        elif self._ui_running and self._run_mode == 1:
+            title = "예약됨"
+            detail = text if state == "armed" else ""
+        elif self._ui_running:
+            detail = text if state in ("armed", "clicking") else ""
+            if "시작 대기" in text:
+                title = text.split(" 뒤", 1)[0] + " 뒤 시작"
+            else:
+                title = "클릭 중" if state == "clicking" else "클릭 대기" if state == "armed" else "시작하는 중"
+        elif state == "stopped":
+            title = "오류" if "오류" in text or "실패" in text else "멈췄어요"
+            detail = text if "(" in text else ""
+        elif state == "done":
+            title = "완료"
+        else:
+            title = "대기 중"
+            detail = text if "단축키 비활성" in text else ""
+        counter = self.countdown_ring.remaining_text if self._ui_running else ""
+        self.hero_text.set_texts(title, counter, state if not self._ui_running else "running")
+        low = getattr(self, "_low_window", False)
+        self.status_badge.setVisible(bool(detail) and not low)
+        self.hero_sub.setVisible(not detail and not low)
+        self.hero_sub.setText("이 버전으로는 시작할 수 없어요" if self._killswitch_active else self._plan_text())
+
+    def _click_imminent(self) -> bool:
+        """예약한 시각 바로 앞뒤. 이때 화면을 다시 그리면 클릭이 몇 ms 늦어질 수 있어 그리지 않는다."""
+        return self._ui_running and self._run_mode == 1 and abs(self._run_target_ts - time.time()) < 0.3
+
+    def _refresh_schedule_progress(self):
+        """예약한 시각까지 남은 시간. 화면 표시용이며 클릭 시각 판단은 작업 스레드가 따로 한다."""
+        if not (self._ui_running and self._run_mode == 1 and self._run_target_ts) or self._click_imminent():
+            return
+        now = time.time()
+        remaining = max(0.0, self._run_target_ts - now)
+        total = max(0.001, self._run_target_ts - self._run_started_ts)
+        self.countdown_ring.set_progress((now - self._run_started_ts) / total, format_remaining(remaining))
+
+    def _on_interval_count(self, done: int, limit: int):
+        self._append_log(f"[반복] 클릭 {done} / {'무한' if limit == -1 else limit}", "normal")
+        if self._ui_running and self._run_mode == 2:
+            text = f"{done:,}번" if limit == -1 else f"{done:,} / {limit:,}"
+            self.countdown_ring.set_progress(0.0 if limit <= 0 else done / limit, text)
+
+    # ─── Settings Load / Apply / Save ───
+    def _apply_locked_coord_ui(self, x: int, y: int):
+        self.locked_coords = (int(x), int(y))
+        self.lock_coord.setText(self._fmt_coord(x, y))
+        self.lock_empty_hint.hide()
+
+    def _capture_window_geometry(self) -> dict | None:
+        if self.isMinimized() or self.isMaximized():
+            return dict(self._saved_window_geometry) if self._saved_window_geometry else None
+        g = self.geometry()
+        if g.width() > 0 and g.height() > 0:
+            # 복원은 move()로 하므로 위치도 테두리 포함 좌표(pos)로 저장해야 실행할 때마다 밀리지 않는다.
+            return {"x": int(self.x()), "y": int(self.y()), "width": int(g.width()), "height": int(g.height())}
+        return dict(self._saved_window_geometry) if self._saved_window_geometry else None
+
+    @staticmethod
+    def _available_screen_rects() -> list[QRect]:
+        """작업 표시줄을 뺀 화면 영역 목록. 주 모니터가 맨 앞이다."""
+        rects = [s.availableGeometry() for s in QGuiApplication.screens()]
+        primary = QGuiApplication.primaryScreen()
+        if primary is not None:
+            rects.insert(0, primary.availableGeometry())
+        return [r for r in rects if r.isValid()]
+
+    def _fit_window_to_area(
+        self, area: QRect, x: int | None, y: int | None, w: int, h: int
+    ) -> tuple[int, int, int, int]:
+        """창 전체(제목 표시줄 포함)가 작업 영역 안에 들어오도록 최소 크기·크기·위치를 맞춘다."""
+        max_w = max(1, area.width() - WINDOW_FRAME_W)
+        max_h = max(1, area.height() - WINDOW_FRAME_H)
+        min_w, min_h = min(WINDOW_MIN_W, max_w), min(WINDOW_MIN_H, max_h)
+        self.setMinimumSize(min_w, min_h)
+        w, h = max(min_w, min(w, max_w)), max(min_h, min(h, max_h))
+        free_w, free_h = max_w - w, max_h - h
+        x = area.left() + free_w // 2 if x is None else min(max(x, area.left()), area.left() + free_w)
+        y = area.top() + free_h // 2 if y is None else min(max(y, area.top()), area.top() + free_h)
+        self.resize(w, h)
+        self.move(x, y)
+        return x, y, w, h
+
+    def _restore_window_geometry(self, geom: dict | None):
+        areas = self._available_screen_rects()
+        if not areas:
+            return
+        if not isinstance(geom, dict):
+            self._fit_window_to_area(areas[0], None, None, self.width(), self.height())
+            return
+        x, y, w, h = (int(geom[k]) for k in ("x", "y", "width", "height"))
+        area = next((a for a in areas if a.intersects(QRect(x, y, w, h))), None)
+        if area is None:
+            x, y, w, h = self._fit_window_to_area(areas[0], None, None, w, h)
+        else:
+            x, y, w, h = self._fit_window_to_area(area, x, y, w, h)
+        self._saved_window_geometry = {"x": x, "y": y, "width": w, "height": h}
+
+    def _on_screens_changed(self, *_args):
+        """해상도·배율·작업 영역이 바뀌거나 다른 모니터로 옮겨지면 창이 넘치지 않게 다시 맞춘다."""
+        if self._shutting_down or self.isMinimized() or self.isMaximized() or self.isFullScreen():
+            return
+        screen = self.screen()
+        area = screen.availableGeometry() if screen is not None else QRect()
+        if not area.isValid():
+            return
+        max_w, max_h = area.width() - WINDOW_FRAME_W, area.height() - WINDOW_FRAME_H
+        frame = self.frameGeometry()
+        if not frame.isValid() or frame.width() <= 0 or frame.height() <= 0:
+            frame = self.geometry()
+        # 제목 표시줄을 잡을 수 없을 만큼 벗어났으면 되돌린다. 모니터 사이로 끄는 중일 수 있어 모든 화면을 본다.
+        grab = QRect(frame.x(), frame.y(), frame.width(), WINDOW_GRAB_H)
+        visible = [a.intersected(grab) for a in [area, *self._available_screen_rects()]]
+        unreachable = not any(v.width() >= WINDOW_GRAB_W and v.height() >= WINDOW_GRAB_H // 2 for v in visible)
+        if unreachable or self.width() > max_w or self.height() > max_h:
+            self._fit_window_to_area(area, self.x(), self.y(), self.width(), self.height())
+        else:
+            self.setMinimumSize(min(WINDOW_MIN_W, max_w), min(WINDOW_MIN_H, max_h))
+
+    def _connect_screen_signals(self):
+        handle = self.windowHandle()
+        if self._screen_signals_connected or handle is None:
+            return
+        self._screen_signals_connected = True
+        handle.screenChanged.connect(self._on_screens_changed, Qt.QueuedConnection)
+        for screen in QGuiApplication.screens():
+            self._on_screen_added(screen)
+        QGuiApplication.instance().screenAdded.connect(self._on_screen_added)
+
+    def _on_screen_added(self, screen):
+        screen.availableGeometryChanged.connect(self._on_screens_changed, Qt.QueuedConnection)
+
+    def _load_and_apply_settings(self):
+        settings, recovered = load_macro_settings(self._settings_path)
+        self._loading_settings = True
+        offscreen_coord: tuple[int, int] | None = None
+        try:
+            self.tabs.setCurrentIndex(settings["active_tab"])
+            self._sync_lock = True
+            try:
+                self.delay_h.setValue(settings["delay_h"])
+                self.delay_m.setValue(settings["delay_m"])
+                self.delay_s.setValue(settings["delay_s"])
+            finally:
+                self._sync_lock = False
+            self._sync_slider_from_fields()
+
+            self.schedule_ms.setValue(settings["schedule_ms"])
+            self.interval_val.setValue(settings["interval_val"])
+            self.interval_unit.setCurrentIndex(settings["interval_unit"])
+            if settings["interval_infinite"]:
+                self.radio_infinite.setChecked(True)
+                self.click_count.setEnabled(False)
+            else:
+                self.radio_finite.setChecked(True)
+                self.click_count.setEnabled(True)
+            self.click_count.setValue(settings["click_count"])
+            self.click_type.setCurrentIndex(settings["click_type"])
+            self.corner_failsafe_cb.setChecked(settings["corner_failsafe"])
+            self.stop_on_move_cb.setChecked(settings["stop_on_move"])
+
+            saved_coords = settings["locked_coords"]
+            if saved_coords is not None:
+                sx, sy = int(saved_coords[0]), int(saved_coords[1])
+                if is_point_in_geometries(sx, sy, self._get_screen_geometries()):
+                    self._apply_locked_coord_ui(sx, sy)
+                    self.use_locked_cb.setChecked(bool(settings["use_locked"]))
+                else:
+                    offscreen_coord = (sx, sy)
+                    self.locked_coords = None
+                    self.use_locked_cb.setChecked(False)
+            else:
+                self.use_locked_cb.setChecked(bool(settings["use_locked"]))
+
+            self._restore_window_geometry(settings["window_geometry"])
+        finally:
+            self._loading_settings = False
+
+        if recovered:
+            self._append_log("[설정] 설정 파일이 손상되어 기본값으로 복구했어요.", "warning")
+            self._show_feedback(
+                "warning",
+                "설정 파일을 기본값으로 복구했어요",
+                "저장된 설정 파일을 읽을 수 없어 안전한 기본값으로 시작했어요.",
+            )
+        elif offscreen_coord is not None:
+            ox, oy = offscreen_coord
+            self._append_log(
+                f"[설정] 저장된 고정 좌표({ox}, {oy})가 현재 모니터 범위 밖이라 복원하지 않았어요. F8로 다시 지정해 주세요.",
+                "warning",
+            )
+            self._show_feedback(
+                "warning",
+                "저장된 고정 좌표가 현재 화면 밖이에요",
+                f"이전에 저장된 고정 좌표({ox}, {oy})가 현재 화면 영역 밖에 있어 초기화했어요. F8 키로 다시 고정해 주세요.",
+            )
+
+    def _collect_settings_dict(self, *, include_geometry: bool = True) -> dict:
+        geom = self._capture_window_geometry() if include_geometry else self._saved_window_geometry
+        return {
+            "schema_version": SETTINGS_SCHEMA_VERSION,
+            "locked_coords": list(self.locked_coords) if self.locked_coords is not None else None,
+            "use_locked": bool(self.use_locked_cb.isChecked()),
+            "active_tab": int(self.tabs.currentIndex()),
+            "delay_h": int(self.delay_h.value()),
+            "delay_m": int(self.delay_m.value()),
+            "delay_s": int(self.delay_s.value()),
+            "schedule_ms": int(self.schedule_ms.value()),
+            "interval_val": int(self.interval_val.value()),
+            "interval_unit": int(self.interval_unit.currentIndex()),
+            "interval_infinite": bool(self.radio_infinite.isChecked()),
+            "click_count": int(self.click_count.value()),
+            "click_type": int(self.click_type.currentIndex()),
+            "corner_failsafe": bool(self.corner_failsafe_cb.isChecked()),
+            "stop_on_move": bool(self.stop_on_move_cb.isChecked()),
+            "window_geometry": geom,
+        }
+
+    def _save_current_settings(self, *_args, include_geometry: bool = True):
+        if self._loading_settings:
+            return
+        try:
+            saved = save_macro_settings(
+                self._settings_path,
+                self._collect_settings_dict(include_geometry=include_geometry),
+            )
+            self._settings_save_failure_reported = False
+            if saved.get("window_geometry"):
+                self._saved_window_geometry = saved["window_geometry"]
+        except OSError as exc:
+            if self._settings_save_failure_reported:
+                logging.warning(f"설정 저장 실패: {exc}")
+            else:
+                self._settings_save_failure_reported = True
+                self._report_pref_save_failure("매크로 설정", exc)
+
+    def _refresh_own_window_rect(self):
+        if not self.isVisible() or self.isMinimized():
+            self._own_window_rect = None
+            return
+        if IS_WINDOWS and QGuiApplication.platformName() == "windows" and _win_user32 is not None:
+            try:
+                rect = _WIN_RECT()
+                if _win_user32.GetWindowRect(int(self.winId()), ctypes.byref(rect)):
+                    if rect.right > rect.left and rect.bottom > rect.top:
+                        self._own_window_rect = (
+                            int(rect.left),
+                            int(rect.top),
+                            int(rect.right),
+                            int(rect.bottom),
+                        )
+                        return
+            except Exception:
+                pass
+        fg = self.frameGeometry()
+        if fg.width() > 0 and fg.height() > 0:
+            self._own_window_rect = (
+                int(fg.left()),
+                int(fg.top()),
+                int(fg.left() + fg.width()),
+                int(fg.top() + fg.height()),
+            )
+        else:
+            self._own_window_rect = None
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._connect_screen_signals()
+        soften_window_frame(self)
+        self._apply_responsive()
+        self._refresh_own_window_rect()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._own_window_rect = None
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._refresh_own_window_rect()
+        if not self._loading_settings and self.isVisible() and not self.isMinimized() and not self.isMaximized():
+            self._saved_window_geometry = self._capture_window_geometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_responsive()
+        if self._edge_grips is not None:
+            self._edge_grips.place()
+        self._refresh_own_window_rect()
+        if not self._loading_settings and self.isVisible() and not self.isMinimized() and not self.isMaximized():
+            self._saved_window_geometry = self._capture_window_geometry()
 
     # ─── Connect Signals ───
     def _connect_signals(self, *, check_updates: bool = True):
-        self.start_btn.clicked.connect(self._on_start)
+        self.start_btn.clicked.connect(lambda: self._on_start(from_button=True))
         self.stop_btn.clicked.connect(self._on_stop)
-        self.panic_stop_btn.clicked.connect(self._on_stop)
         self.clear_btn.clicked.connect(self._on_clear_log)
         self.open_log_btn.clicked.connect(self._open_log_dir)
         self.feedback_action_btn.clicked.connect(self._open_log_dir)
@@ -1389,16 +1894,43 @@ class MacroWindow(QMainWindow):
         self.update_open_btn.clicked.connect(self._open_manual_release_page)
         self.update_retry_btn.clicked.connect(lambda: self._start_update_check(user_initiated=True))
         self.update_close_btn.clicked.connect(self.update_banner.hide)
+        self.update_snooze_btn.clicked.connect(self._on_snooze_update_clicked)
+        self.update_skip_btn.clicked.connect(self._on_skip_update_clicked)
         self.check_update_btn.clicked.connect(lambda: self._start_update_check(user_initiated=True))
+        self.auto_update_cb.toggled.connect(self._on_auto_update_toggled)
 
-        self.promo_open_btn.clicked.connect(self._open_offcut_url)
-        self.promo_hide_btn.clicked.connect(self.promo_banner.hide)
+        self.promo_banner.clicked.connect(self._open_offcut_url)
+        QApplication.styleHints().colorSchemeChanged.connect(self._on_color_scheme_changed)
+
+        self.mode_buttons[self.tabs.currentIndex()].setChecked(True)
+        self.mode_group.idClicked.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(lambda i: self.mode_buttons[i].setChecked(True))
+        self.countdown_ring.text_changed.connect(self._refresh_hero)
+        for changed in (
+            self.tabs.currentChanged, self.use_locked_cb.toggled, self.click_type.currentIndexChanged,
+            self.delay_h.valueChanged, self.delay_m.valueChanged, self.delay_s.valueChanged,
+            self.schedule_dt.dateTimeChanged, self.schedule_ms.valueChanged, self.interval_val.valueChanged,
+            self.interval_unit.currentIndexChanged, self.radio_infinite.toggled, self.click_count.valueChanged,
+        ):
+            changed.connect(self._refresh_hero)
 
         self.delay_slider.valueChanged.connect(self._on_slider)
         for sp in (self.delay_h, self.delay_m, self.delay_s):
             sp.valueChanged.connect(self._sync_slider_from_fields)
 
         self.corner_failsafe_cb.toggled.connect(lambda _c: self._refresh_panic_bar_text())
+
+        # 설정 변경 즉시 원자적 저장
+        self.tabs.currentChanged.connect(self._save_current_settings)
+        self.use_locked_cb.toggled.connect(self._save_current_settings)
+        self.corner_failsafe_cb.toggled.connect(self._save_current_settings)
+        self.stop_on_move_cb.toggled.connect(self._save_current_settings)
+        self.schedule_ms.valueChanged.connect(self._save_current_settings)
+        self.interval_val.valueChanged.connect(self._save_current_settings)
+        self.interval_unit.currentIndexChanged.connect(self._save_current_settings)
+        self.radio_infinite.toggled.connect(self._save_current_settings)
+        self.click_count.valueChanged.connect(self._save_current_settings)
+        self.click_type.currentIndexChanged.connect(self._save_current_settings)
 
         self.bridge.log_signal.connect(self._append_log)
         self.bridge.status_signal.connect(self._update_status)
@@ -1413,9 +1945,7 @@ class MacroWindow(QMainWindow):
         self.bridge.hotkey_start_signal.connect(self._on_hotkey_start, Qt.QueuedConnection)
         self.bridge.hotkey_stop_signal.connect(self._on_hotkey_stop, Qt.QueuedConnection)
         self.bridge.click_done_signal.connect(lambda s: self._append_log(s, "success"))
-        self.bridge.interval_count_signal.connect(
-            lambda d, m: self._append_log(f"[반복] 클릭 {d} / {'무한' if m == -1 else m}", "normal")
-        )
+        self.bridge.interval_count_signal.connect(self._on_interval_count)
 
         self._update_client = UpdateClient(
             UpdateConfig(UPDATE_REPO, "SsakSsakMacro.exe", "portable", "SsakSsak Macro"),
@@ -1430,6 +1960,8 @@ class MacroWindow(QMainWindow):
     # ─── Helpers ───
     def bring_to_front(self):
         """단일 인스턴스 재실행 요청 시 기존 창을 앞으로 가져온다."""
+        if self._shutting_down:
+            return
         if self.isMinimized():
             self.showNormal()
         else:
@@ -1446,7 +1978,11 @@ class MacroWindow(QMainWindow):
 
     def _update_sticky_bar_visibility(self):
         visible = (not self.panic_bar.isHidden()) or (not self.hotkey_banner.isHidden())
+        # 방식 단추 밑에 단축키 경고만 뜰 때는 사이를 띄운다.
+        self.sticky_bar_wrap.layout().setContentsMargins(0, 10 if self.panic_bar.isHidden() else 0, 0, 0)
         self.sticky_bar_wrap.setVisible(visible)
+        # 실행 중에는 방식을 바꿔도 소용없으므로 그 자리를 멈추는 방법에 내준다.
+        self.mode_bar.setVisible(self.panic_bar.isHidden())
 
     def _hide_hotkey_banner(self):
         self.hotkey_banner.hide()
@@ -1466,28 +2002,24 @@ class MacroWindow(QMainWindow):
         if move_ok:
             methods.append("커서 크게 움직이기")
 
-        prefix = (
-            "매크로 실행 중 (단축키 F10 비활성) — "
-            if hotkey_failed
-            else "매크로 실행 중 — "
-        )
-        if methods:
-            body = f"{', '.join(methods)}, 또는 오른쪽 '비상 정지' 버튼으로 즉시 멈출 수 있어요."
-        else:
-            body = "오른쪽 '비상 정지' 버튼으로 즉시 멈출 수 있어요."
-        self.panic_desc_lbl.setText(prefix + body)
+        self.panic_key_lbl.setVisible(hotkey_ok)
+        prefix = "단축키 F10 비활성. " if hotkey_failed else ""
+        self.panic_desc_lbl.setText(prefix + ", ".join([*methods, "아래 '비상 정지' 단추로 바로 멈춰요"]))
 
     def _set_running_ui(self, running: bool):
         if not running:
             self._active_move_failsafe = False
+        self._ui_running = running
+        if not running:
+            self.countdown_ring.reset()
         self.start_btn.setEnabled(not running and not self._killswitch_active)
         self.start_btn.setText("실행 중…" if running else "예약 · 시작   F9")
-        self.stop_btn.setProperty("running", running)
-        self.stop_btn.style().unpolish(self.stop_btn)
-        self.stop_btn.style().polish(self.stop_btn)
+        set_property(self.stop_btn, "running", running)
+        self._refresh_action_icons()
         self._refresh_panic_bar_text()
         self.panic_bar.setVisible(running)
         self._update_sticky_bar_visibility()
+        self._refresh_hero()
 
     def _on_worker_finished(self, run_id=None):
         if run_id is not None and run_id != self._run_seq:
@@ -1501,6 +2033,7 @@ class MacroWindow(QMainWindow):
 
     def _on_clear_log(self):
         self.log_box.clear()
+        self._log_entries.clear()
         self._append_log("로그를 비웠어요. F9 또는 시작 버튼으로 매크로를 실행할 수 있어요.", "system")
 
     def _open_log_dir(self):
@@ -1516,20 +2049,13 @@ class MacroWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl(url))
 
     def _show_feedback(self, level: str, title: str, body: str, show_log_action: bool = False):
-        palettes = {
-            "error":   (DANGER_SOFT,  DANGER),
-            "warning": (WARNING_SOFT, "#f59e0b"),
-            "success": (SUCCESS_SOFT, SUCCESS),
-            "info":    (INFO_SOFT,    "#93c5fd"),
-        }
-        bg, border = palettes.get(level, palettes["info"])
-        self.feedback_banner.setStyleSheet(
-            f"QFrame#feedbackBanner {{ background:{bg}; border:1px solid {border}; border-radius:14px; }}"
-        )
+        known = ("error", "warning", "success", "info")
+        set_property(self.feedback_banner, "level", level if level in known else "info")
         self.feedback_title_lbl.setText(str(title))
         self.feedback_body_lbl.setText(str(body))
         self.feedback_action_btn.setVisible(show_log_action or level == "success")
         self.feedback_banner.show()
+        self.scroll_area.verticalScrollBar().setValue(0)  # 아래쪽을 보고 있어도 안내가 보이게
 
     def _show_update_banner(
         self,
@@ -1543,16 +2069,14 @@ class MacroWindow(QMainWindow):
         open_label: str = "공식 릴리스 페이지에서 직접 받기",
         allow_close: bool = True,
         show_retry: bool = True,
+        allow_snooze: bool = False,
+        skip_version: str = "",
+        is_killswitch: bool = False,
     ):
-        palettes = {
-            "error":   (DANGER_SOFT,  DANGER),
-            "warning": (WARNING_SOFT, "#f59e0b"),
-            "info":    (INFO_SOFT,    "#93c5fd"),
-        }
-        bg, border = palettes.get(severity, palettes["warning"])
-        self.update_banner.setStyleSheet(
-            f"QFrame#updateBanner {{ background:{bg}; border:1px solid {border}; border-radius:14px; }}"
-        )
+        if self._killswitch_active and not is_killswitch:
+            # 사용 중지 안내는 어떤 업데이트 안내·오류로도 덮어쓰지 않는다.
+            return
+        set_property(self.update_banner, "level", severity if severity in ("error", "warning", "info") else "warning")
         self.update_title_lbl.setText(str(title))
         reason_text = UPDATE_REASON_LABELS.get(reason, reason) if reason else ""
         self.update_reason_lbl.setText(reason_text)
@@ -1565,10 +2089,14 @@ class MacroWindow(QMainWindow):
 
         safe_url = manual_url if is_safe_release_url(manual_url) else ""
         self._current_manual_url = safe_url
+        self._current_banner_version = str(skip_version or "").strip()
         self.update_open_btn.setText(open_label)
         self.update_open_btn.setVisible(bool(safe_url))
         self.update_retry_btn.setVisible(show_retry)
         self.update_close_btn.setVisible(allow_close)
+        self.update_snooze_btn.setVisible(bool(allow_snooze))
+        self.update_skip_btn.setVisible(bool(allow_snooze and self._current_banner_version))
+        self.update_suppress_row.setVisible(bool(allow_snooze))
         self.update_banner.show()
 
     # ─── Delay slider <-> spinbox sync ───
@@ -1582,6 +2110,7 @@ class MacroWindow(QMainWindow):
         self.delay_s.setValue(v % 60)
         self.slider_cap.setText(f"간편 조절: {v}초")
         self._sync_lock = False
+        self._save_current_settings()
 
     def _sync_slider_from_fields(self):
         if self._sync_lock:
@@ -1594,27 +2123,14 @@ class MacroWindow(QMainWindow):
             self.slider_cap.setText(f"간편 조절: {total}초")
         else:
             self.slider_cap.setText("간편 조절: 범위 밖")
+        self._save_current_settings()
 
-    # ─── Status Badge ───
-    def _set_status_style(self, state):
-        styles = {
-            "idle":     (BG,           "#374151"),
-            "armed":    (ACCENT_SOFT,  ACCENT_PRESSED),
-            "clicking": (INFO_SOFT,    INFO),
-            "stopped":  (DANGER_SOFT,  DANGER),
-            "done":     (SUCCESS_SOFT, SUCCESS),
-        }
-        bg, fg = styles.get(state, styles["idle"])
-        self.status_badge.setStyleSheet(
-            f"QLabel#statusBadge {{ background:{bg}; color:{fg}; border-radius:12px; "
-            f"padding:5px 13px; font-size:12px; font-weight:600; }}"
-        )
-
+    # ─── 상태 ───
     def _update_status(self, text):
         # Substring match on the status string (see CLAUDE.md). Order matters:
         # idle text "대기 중 (IDLE)" also contains "대기", so check IDLE first.
         state = "idle"
-        if "IDLE" in text:
+        if "IDLE" in text or "단축키 비활성" in text:
             state = "idle"
         elif "중단" in text or "정지" in text or "오류" in text or "실패" in text:
             state = "stopped"
@@ -1624,34 +2140,111 @@ class MacroWindow(QMainWindow):
             state = "clicking"
         elif "대기" in text or "확인" in text or "준비" in text:
             state = "armed"
-        self._set_status_style(state)
-        self.status_badge.setText(f"●  {text}")
+        self._status_text, self._status_state = text, state
+        self.status_badge.setText(text)
+        set_property(self.status_badge, "tone", {"stopped": "danger", "done": "success"}.get(state, ""))
+        self._refresh_hero()
 
     # ─── Log ───
     def _append_log(self, msg, msg_type="normal"):
-        colors = {"system": INFO, "success": SUCCESS, "warning": WARNING,
-                  "error": DANGER, "normal": TEXT_2}
-        c = colors.get(msg_type, TEXT_2)
-        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        safe_msg = html.escape(str(msg))
-        self.log_box.append(
-            f'<span style="color:{SUBTLE};">[{ts}]</span> '
-            f'<span style="color:{c};">{safe_msg}</span>'
+        text = str(msg)
+        entry = (datetime.now().strftime("%H:%M:%S"), text, msg_type)
+        self._log_entries.append(entry)
+        self.log_box.append(self._log_html(entry))
+
+    def _log_html(self, entry: tuple[str, str, str]) -> str:
+        t = self.ui_theme
+        ts, text, kind = entry
+        colors = {"success": t.success, "warning": t.warning, "error": t.danger}
+        return (
+            f'<p style="margin:5px 0 5px 0;"><span style="color:{t.muted};">{ts}</span>&nbsp;&nbsp;'
+            f'<span style="color:{colors.get(kind, t.ink)};">{html.escape(text)}</span></p>'
         )
 
+    def _render_log(self):
+        """색이 바뀌었을 때 남아 있는 기록을 새 색으로 다시 그린다."""
+        self.log_box.clear()
+        for entry in self._log_entries:
+            self.log_box.append(self._log_html(entry))
+
     # ─── Update check (백그라운드 → update_signal → 여기 GUI 스레드) ───
+    def _report_pref_save_failure(self, what: str, exc: object):
+        logging.warning(f"{what} 저장 실패: {exc}")
+        self._append_log(f"[ERROR] 저장 실패: {what} — 이번 실행에만 적용돼요.", "error")
+        self._show_feedback(
+            "error",
+            "설정을 저장하지 못했어요",
+            f"{what}: 이번 실행에만 적용되고 앱을 다시 열면 이전 상태로 돌아가요. "
+            "설정 폴더의 쓰기 권한이나 남은 용량을 확인한 뒤 다시 시도해 주세요.",
+        )
+
+    def _on_auto_update_toggled(self, checked: bool):
+        if self._loading_settings:
+            return
+        try:
+            self._update_prefs = set_auto_check_enabled(self._update_prefs_path, bool(checked))
+        except OSError as exc:
+            self._update_prefs.auto_check_enabled = bool(checked)
+            self._report_pref_save_failure("시작 시 업데이트 확인", exc)
+            return
+        state_txt = "켰어요" if checked else "껐어요 (안전 확인은 시작 시 1회 유지)"
+        self._append_log(f"[업데이트] 시작 시 업데이트 확인을 {state_txt}.", "system")
+
+    def _on_snooze_update_clicked(self):
+        if self._killswitch_active:
+            return
+        self.update_banner.hide()
+        try:
+            self._update_prefs = snooze_update_alerts(self._update_prefs_path, days=SNOOZE_DAYS)
+        except OSError as exc:
+            self._update_prefs.snooze_until = time.time() + SNOOZE_DAYS * 86400.0
+            self._report_pref_save_failure(f"{SNOOZE_DAYS}일 동안 안 보기", exc)
+            return
+        self._append_log(f"[업데이트] {SNOOZE_DAYS}일 동안 일반 업데이트 알림을 표시하지 않아요.", "system")
+
+    def _on_skip_update_clicked(self):
+        if self._killswitch_active:
+            return
+        version = self._current_banner_version
+        self.update_banner.hide()
+        if not version:
+            return
+        try:
+            self._update_prefs = skip_update_version(self._update_prefs_path, version)
+        except OSError as exc:
+            self._update_prefs.skipped_version = version
+            self._report_pref_save_failure(f"v{version} 건너뛰기", exc)
+            return
+        self._append_log(f"[업데이트] v{version} 버전 알림을 건너뛰도록 저장했어요.", "system")
+
     def _start_update_check(self, *, user_initiated: bool = False):
-        self._manual_update_check_requested = user_initiated
-        self.check_update_btn.setEnabled(False)
-        self.check_update_btn.setText("확인 중…")
+        killswitch_only = (not user_initiated) and (not should_auto_check(self._update_prefs))
         if user_initiated:
+            self._manual_update_check_requested = True
+            self.check_update_btn.setEnabled(False)
+            self._refresh_update_btn()
             self._append_log("[업데이트] 새 버전이 있는지 확인하는 중이에요…", "system")
-        check_for_update(
+
+        def _emit_result(result: dict, _manual: bool = user_initiated, _ks_only: bool = killswitch_only):
+            payload = dict(result) if isinstance(result, dict) else {}
+            payload["_manual"] = _manual
+            payload["_killswitch_only"] = _ks_only
+            self._safe_emit(self.bridge.update_signal, payload)
+
+        # 자동 설치는 하지 않으므로 client는 전달하지 않는다.
+        # 시작 시 업데이트 확인이 꺼져 있어도 기존 killswitch 안전 확인을 위해 version.json을 1회만 조회한다.
+        worker = check_for_update(
             APP_VERSION,
             VERSION_INFO_URL,
-            lambda d: self.bridge.update_signal.emit(d),
-            client=self._update_client,
+            _emit_result,
+            prefs=None if killswitch_only else self._update_prefs,
+            manual=user_initiated,
         )
+        if worker is None and user_initiated:
+            self.check_update_btn.setEnabled(True)
+            self._refresh_update_btn()
+            self._manual_update_check_requested = False
+        return worker
 
     def _show_plain_message_box(
         self,
@@ -1665,7 +2258,7 @@ class MacroWindow(QMainWindow):
     ):
         if not self._interactive_dialogs:
             return
-        box = QMessageBox(self)
+        box = MessageBox(self)
         box.setIcon(icon)
         box.setWindowTitle(title)
         box.setTextFormat(Qt.PlainText)
@@ -1673,10 +2266,10 @@ class MacroWindow(QMainWindow):
         open_btn = None
         retry_btn = None
         if manual_url and is_safe_release_url(manual_url):
-            open_btn = box.addButton(open_label, QMessageBox.ActionRole)
+            open_btn = box.addButton(open_label, MessageBox.ActionRole)
         if allow_retry:
-            retry_btn = box.addButton("다시 시도", QMessageBox.ResetRole)
-        close_btn = box.addButton("닫기", QMessageBox.RejectRole)
+            retry_btn = box.addButton("다시 시도", MessageBox.ResetRole)
+        close_btn = box.addButton("닫기", MessageBox.RejectRole)
         box.setDefaultButton(close_btn)
         box.exec()
         clicked = box.clickedButton()
@@ -1686,17 +2279,19 @@ class MacroWindow(QMainWindow):
             self._start_update_check(user_initiated=True)
 
     def _on_update_result(self, d):
-        if not isinstance(d, dict):
+        if not isinstance(d, dict) or self._shutting_down:
             return
         kind = d.get("kind")
-        was_manual_check = self._manual_update_check_requested
-        if kind not in ("new_version", "force_update"):
+        was_manual_check = bool(d.get("_manual", self._manual_update_check_requested))
+        killswitch_only = bool(d.get("_killswitch_only", False))
+        if was_manual_check or not self.check_update_btn.isEnabled():
             self.check_update_btn.setEnabled(True)
-            self.check_update_btn.setText("업데이트 확인")
+            self._refresh_update_btn()
             self._manual_update_check_requested = False
 
         if kind == "killswitch":
             self._killswitch_active = True
+            self._refresh_hero()
             if self._is_macro_running():
                 self._on_stop()
             self.start_btn.setEnabled(False)
@@ -1713,108 +2308,81 @@ class MacroWindow(QMainWindow):
                 open_label="공식 릴리스 페이지 열기",
                 allow_close=False,
                 show_retry=False,
+                allow_snooze=False,
+                skip_version="",
+                is_killswitch=True,
             )
             self._append_log(f"[업데이트] 사용 중지 안내: {msg}", "error")
             self._show_plain_message_box(
-                icon=QMessageBox.Critical,
+                icon=MessageBox.Critical,
                 title="사용 중지 안내",
                 text=msg + (f"\n\n변경 내용: {notes}" if notes else ""),
                 manual_url=manual_url,
             )
             return
 
-        if kind in ("new_version", "force_update"):
-            self._last_update_info = dict(d)
-            latest = d.get("latest", "")
-            release_tag = d.get("release_tag") or None
-            sha256 = d.get("sha256") or None
-            self._append_log(f"[업데이트] 새 버전 v{latest} 서명 검증 및 준비 중…", "system")
-            if d.get("required") or kind == "force_update":
-                self._show_update_banner(
-                    severity="warning",
-                    title=f"지원 종료 — 새 버전 v{latest} 준비 중…",
-                    reason="필수 업데이트",
-                    message=d.get("message") or "이 버전은 지원이 종료되었습니다. 새 버전을 준비하는 중이에요.",
-                    manual_url=d.get("manual_url") or "",
-                    release_notes=d.get("release_notes") or "",
-                    allow_close=True,
-                    show_retry=False,
+        if self._killswitch_active:
+            # 사용 중지 안내가 항상 우선한다. 이후의 확인 결과는 로그에만 남긴다.
+            if kind == "install_ready":
+                self._update_client.cancel()
+            elif kind == "install_error":
+                self._update_installing = False
+                self.setEnabled(True)
+            if was_manual_check:
+                self._append_log(
+                    "[업데이트] 이 버전은 사용이 중지된 상태예요. 위쪽 사용 중지 안내를 확인해 주세요.",
+                    "warning",
                 )
-            self._update_client.begin(latest, release_tag=release_tag, sha256=sha256)
             return
 
-        if kind == "manual_update":
-            latest = d.get("latest", "")
-            reason = d.get("reason", "unknown")
-            message = d.get("message") or "자동 업데이트를 진행할 수 없습니다. 공식 릴리스 페이지에서 직접 받아 주세요."
-            manual_url = d.get("manual_url") or ""
-            notes = d.get("release_notes") or ""
-            required = bool(d.get("required"))
+        if killswitch_only:
+            # 시작 시 업데이트 확인이 꺼져 있으면 사용 중지(killswitch) 외에는 알리지도 내려받지도 않는다.
+            return
+
+        if kind in ("new_version", "force_update", "manual_update"):
+            if not should_show_update_alert(d, self._update_prefs, manual=was_manual_check):
+                return
+            self._last_update_info = dict(d)
+            latest = str(d.get("latest") or "").strip()
+            required = bool(d.get("required")) or kind == "force_update"
+            reason = str(d.get("reason") or ("필수 업데이트" if required else ""))
+            manual_url = str(d.get("manual_url") or d.get("download_url") or "")
+            notes = str(d.get("release_notes") or "").strip()
+            notice_body = format_update_notice(
+                APP_VERSION,
+                {**d, "release_notes": ""},
+                prefs=self._update_prefs if was_manual_check else None,
+            )
             if required:
-                title = f"지원 종료 — 새 버전 v{latest} 직접 설치 필요" if latest else "지원 종료 — 새 버전 직접 설치 필요"
-                body = f"현재 버전은 지원이 종료되었습니다. {message}"
+                title = (
+                    f"지원 종료 — 새 버전 v{latest} 직접 설치 필요"
+                    if latest
+                    else "지원 종료 — 새 버전 직접 설치 필요"
+                )
             else:
                 title = f"새 버전 v{latest}이 있습니다" if latest else "새 버전이 있습니다"
-                body = message
+
             self._show_update_banner(
                 severity="error" if required else "warning",
                 title=title,
                 reason=reason,
-                message=body,
+                message=notice_body,
                 manual_url=manual_url,
                 release_notes=notes,
                 open_label="공식 릴리스 페이지에서 직접 받기",
                 allow_close=True,
                 show_retry=True,
+                allow_snooze=not required,
+                skip_version=latest if not required else "",
             )
-            self._append_log(f"[업데이트] 수동 업데이트 안내 ({reason}): {body}", "warning")
+            log_tag = f" ({reason})" if reason else ""
+            ver_label = f"v{latest}" if latest else "새 버전"
+            self._append_log(f"[업데이트] {ver_label} 안내{log_tag}", "warning" if required else "system")
             return
 
         if kind == "install_ready":
-            if self._is_macro_running():
-                self._update_client.cancel()
-                self._show_feedback(
-                    "info",
-                    "업데이트 설치를 잠시 미뤘어요",
-                    "매크로 실행 중이라 자동 설치를 중단했어요. 작업이 끝나면 '업데이트 확인'을 눌러 다시 진행해 주세요.",
-                )
-                self._append_log("[업데이트] 매크로 실행 중이라 업데이트 설치를 보류했어요.", "warning")
-                return
-
-            notes = str(self._last_update_info.get("release_notes") or "").strip()
-            latest = str(self._last_update_info.get("latest") or "").strip()
-            prompt = (
-                f"새 버전 v{latest}의 서명 검증이 끝났습니다.\n지금 앱을 닫고 업데이트할까요?"
-                if latest else
-                "새 버전의 서명 검증이 끝났습니다.\n지금 앱을 닫고 업데이트할까요?"
-            )
-            if notes:
-                prompt += f"\n\n변경 내용: {notes}"
-
-            proceed = False
-            if self._interactive_dialogs:
-                box = QMessageBox(self)
-                box.setIcon(QMessageBox.Question)
-                box.setWindowTitle("업데이트 준비 완료")
-                box.setTextFormat(Qt.PlainText)
-                box.setText(prompt)
-                install_btn = box.addButton("지금 업데이트하기", QMessageBox.AcceptRole)
-                later_btn = box.addButton("나중에 하기", QMessageBox.RejectRole)
-                box.setDefaultButton(later_btn)
-                box.exec()
-                proceed = box.clickedButton() == install_btn
-
-            if proceed:
-                if self._is_macro_running():
-                    self._update_client.cancel()
-                    return
-                self._update_installing = True
-                self.setEnabled(False)
-                if not self._update_client.install():
-                    self._update_installing = False
-                    self.setEnabled(True)
-            else:
-                self._update_client.cancel()
+            # 자동 설치는 하지 않으므로 준비된 설치 요청이 들어와도 취소한다.
+            self._update_client.cancel()
             return
 
         if kind == "install_started":
@@ -1838,10 +2406,12 @@ class MacroWindow(QMainWindow):
                 open_label="공식 릴리스 페이지 열기",
                 allow_close=True,
                 show_retry=True,
+                allow_snooze=False,
+                skip_version="",
             )
             self._append_log(f"[ERROR] 업데이트 실패 ({reason}): {msg}", "error")
             self._show_plain_message_box(
-                icon=QMessageBox.Warning,
+                icon=MessageBox.Warning,
                 title="업데이트 보류",
                 text=full_msg,
                 manual_url=manual_url,
@@ -1874,6 +2444,8 @@ class MacroWindow(QMainWindow):
                     open_label="공식 릴리스 페이지 열기",
                     allow_close=True,
                     show_retry=True,
+                    allow_snooze=False,
+                    skip_version="",
                 )
 
     # ─── Live Cursor Timer ───
@@ -1896,7 +2468,10 @@ class MacroWindow(QMainWindow):
             x, y = int(pos[0]), int(pos[1])
         except Exception:
             return
-        self.live_coord.setText(self._fmt_coord(x, y))
+        if not self._click_imminent():
+            self.live_coord.setText("지금 커서 " + self._fmt_coord(x, y))
+        if not IS_WINDOWS and self._is_macro_running():
+            self._screen_rects_cache = tuple(self._get_screen_geometries())
         if (
             self._is_macro_running()
             and self.corner_failsafe_cb.isChecked()
@@ -1905,29 +2480,20 @@ class MacroWindow(QMainWindow):
             self._on_failsafe_triggered(x, y)
 
     def _update_clock(self):
+        if self._click_imminent():
+            return
+        self._refresh_schedule_progress()
         if self.tabs.currentIndex() != 1:  # '시간 지정' 탭에서만 보이는 시계라 그 외엔 갱신 생략
             return
         now = datetime.now()
-        ts = now.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-        self.live_clock_label.setText(
-            f'현재 로컬 시각&nbsp;&nbsp;&nbsp;'
-            f'<span style="font-family:{FONT_MONO};font-weight:700;color:{ACCENT_PRESSED};">{ts}</span>'
-        )
+        self.live_clock_label.setText("지금 시각 " + now.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3])
 
     # ─── Coordinate Locking ───
     def _on_coord_locked(self, x, y):
-        self.locked_coords = (x, y)
-        self.lock_coord.setText(self._fmt_coord(x, y))
-        if self.lock_empty_hint is not None:
-            self.lock_empty_hint.hide()
-        self.lock_box.setStyleSheet(
-            f"QFrame#coordBox {{ background:{ACCENT_SOFT}; border:1px solid {ACCENT}; border-radius:12px; }}"
-        )
-        self.lock_coord.setStyleSheet(
-            f"QLabel#coordVal {{ font-family:{FONT_MONO}; font-size:18px; font-weight:700; color:{ACCENT_PRESSED}; }}"
-        )
+        self._apply_locked_coord_ui(x, y)
         self.use_locked_cb.setChecked(True)
         self.use_locked_cb.update()
+        self._save_current_settings()
         self._append_log(f"[LOCK] 좌표 고정: X={x}, Y={y}", "system")
 
     # ─── Countdown Tick ───
@@ -1936,16 +2502,8 @@ class MacroWindow(QMainWindow):
             progress = (total - remaining) / total
         else:
             progress = 1.0
-        hours = int(remaining // 3600)
-        minutes = int((remaining % 3600) // 60)
-        seconds = int(remaining % 60)
-        tenths = int((remaining % 1) * 10)
-
-        if hours > 0:
-            ring_text = f"{hours}:{minutes:02d}:{seconds:02d}"
-        else:
-            ring_text = f"{minutes:02d}:{seconds:02d}.{tenths}"
-        self.countdown_ring.set_progress(progress, ring_text)
+        if self._ui_running and self._run_mode == 0:
+            self.countdown_ring.set_progress(progress, format_remaining(remaining))
 
     # ─── Global Hotkeys via pynput ───
     @staticmethod
@@ -1960,7 +2518,30 @@ class MacroWindow(QMainWindow):
         if event.type() == QEvent.ActivationChange and not self.isActiveWindow():
             with self._hotkey_lock:
                 self._f9_pressed = False
+        elif event.type() == QEvent.WindowStateChange and getattr(self, "_edge_grips", None) is not None:
+            self._edge_grips.place()
+            self.max_btn.icon_name = "restore" if self.isMaximized() else "max"
+            name = "원래 크기로" if self.isMaximized() else "최대화"
+            self.max_btn.setToolTip(name)
+            self.max_btn.setAccessibleName(name)
+            self.max_btn.refresh_icon()
         super().changeEvent(event)
+
+    def _request_stop(self, *, bump_seq: bool = True, timeout: float = -1) -> bool:
+        """어느 스레드에서든 즉시 정지를 요청한다.
+
+        순번을 올려 대기열에 남은 시작 요청을 무효화한 뒤 _press_lock 을 한 번 거친다. 워커는 같은 잠금 안에서
+        정지를 확인하고 바로 누르므로, 이 함수가 True로 돌아온 뒤에는 새 누름도 커서 이동도 시작되지 않는다.
+        timeout은 전체 기한이 있는 종료 처리에서만 쓴다.
+        """
+        if bump_seq:
+            with self._hotkey_lock:
+                self._stop_seq += 1
+        self.macro_stop.set()
+        if not self._press_lock.acquire(timeout=timeout):
+            return False
+        self._press_lock.release()
+        return True
 
     def _handle_hotkey_press(self, key):
         """pynput 백그라운드 스레드에서 호출되는 전역 단축키 콜백.
@@ -1976,16 +2557,14 @@ class MacroWindow(QMainWindow):
                 self._safe_emit(self.bridge.log_signal, "[HOTKEY] F8: 좌표 고정됨", "system")
             elif key == keyboard.Key.f9:
                 with self._hotkey_lock:
-                    if self._f9_pressed:
+                    if self._f9_pressed or self._shutting_down:
                         return
                     self._f9_pressed = True
                     req_stop_seq = self._stop_seq
                 self._safe_emit(self.bridge.log_signal, "[HOTKEY] F9: 매크로 시작", "system")
                 self._safe_emit(self.bridge.hotkey_start_signal, req_stop_seq)
             elif key == keyboard.Key.f10:
-                with self._hotkey_lock:
-                    self._stop_seq += 1
-                self.macro_stop.set()
+                self._request_stop()
                 self._safe_emit(self.bridge.log_signal, "[HOTKEY] F10: 긴급 정지", "system")
                 self._safe_emit(self.bridge.hotkey_stop_signal)
         except Exception as e:
@@ -2020,8 +2599,8 @@ class MacroWindow(QMainWindow):
         )
         detail = f" ({self._hotkey_error_detail})" if self._hotkey_error_detail else ""
         body = (
-            f"전역 단축키 리스너가 정상 동작하지 않아 F8~F10 키를 사용할 수 없어요{detail}. "
-            f"화면 상단의 '비상 정지' 버튼, 모서리 비상 정지, 고정 좌표 커서 이동 중지를 사용해 주세요.{extra_perm}"
+            f"단축키를 등록하지 못했어요{detail}. "
+            f"아래 '비상 정지' 단추나 모서리 비상 정지로 멈춰 주세요.{extra_perm}"
         )
         self.hotkey_body_lbl.setText(body)
         self.hotkey_banner.show()
@@ -2097,6 +2676,8 @@ class MacroWindow(QMainWindow):
         return True
 
     def _start_hotkey_listener(self):
+        if self._shutting_down:
+            return
         self._hotkeys_enabled = True
         with self._hotkey_lock:
             self._f9_pressed = False
@@ -2142,7 +2723,7 @@ class MacroWindow(QMainWindow):
         except Exception:
             return False
         if is_cursor_in_failsafe_corner(x, y, screen_rects):
-            self.macro_stop.set()
+            self._request_stop()
             self._safe_emit(self.bridge.failsafe_triggered_signal, x, y)
             return True
         return False
@@ -2161,7 +2742,7 @@ class MacroWindow(QMainWindow):
         except Exception:
             return False
         if is_cursor_moved_away(cx, cy, anchor_x, anchor_y, CURSOR_MOVE_FAILSAFE_PX):
-            self.macro_stop.set()
+            self._request_stop()
             self._safe_emit(self.bridge.move_failsafe_triggered_signal, cx, cy, int(anchor_x), int(anchor_y))
             return True
         return False
@@ -2170,7 +2751,7 @@ class MacroWindow(QMainWindow):
         if self._failsafe_handled:
             return
         self._failsafe_handled = True
-        self.macro_stop.set()
+        self._request_stop()
         self._update_status("비상 정지됨 (모서리 감지)")
         self._append_log(
             f"[비상 정지] 커서가 화면 모서리({x}, {y})에 닿아 매크로를 즉시 중단했어요.",
@@ -2189,7 +2770,7 @@ class MacroWindow(QMainWindow):
         if self._failsafe_handled:
             return
         self._failsafe_handled = True
-        self.macro_stop.set()
+        self._request_stop()
         self._update_status("비상 정지됨 (커서 이동 감지)")
         self._append_log(
             f"[비상 정지] 커서가 고정 좌표({ax}, {ay})에서 ({cx}, {cy})로 {CURSOR_MOVE_FAILSAFE_PX}px 이상 벗어나 매크로를 즉시 중단했어요.",
@@ -2204,31 +2785,218 @@ class MacroWindow(QMainWindow):
         self._set_running_ui(False)
         self._release_sleep()
 
-    # ─── Mouse Click ───
-    def _perform_click(self, click_type_str, x=None, y=None) -> bool:
-        if self.macro_stop.is_set():
-            return False
-        if x is not None and y is not None:
-            self.mouse.position = (x, y)
-            if self.macro_stop.wait(0.005):
+    # ─── Mouse Click (모든 모드가 거치는 단 하나의 경로) ───
+    def _read_cursor(self) -> tuple[int, int] | None:
+        try:
+            pos = self.mouse.position
+            return int(pos[0]), int(pos[1])
+        except Exception:
+            return None
+
+    def _live_screen_geometries(self):
+        """워커 스레드에서 쓰는 '지금' 모니터 목록. macOS는 Qt 화면 목록이라 GUI 스레드가 갱신한 값을 쓴다."""
+        if IS_WINDOWS:
+            return self._get_screen_geometries()
+        return self._screen_rects_cache or self._get_screen_geometries()
+
+    def _is_own_window_at(self, x: int, y: int) -> bool:
+        if self._native_hit_test:
+            try:
+                # 다른 창에 가려진 매크로 창은 눌리지 않으므로 실제로 맨 위에 보이는 창만 본다.
+                return _get_window_pid_at(x, y) == os.getpid()
+            except Exception:
+                pass
+        return is_point_in_rect(x, y, self._own_window_rect)
+
+    def _click_block_reason(self, tx, ty, *, cursor_placed: bool, corner_failsafe: bool, is_late=None) -> str:
+        """지금 누르면 안 되는 이유를 반환한다. 눌러도 되면 빈 문자열."""
+        if self.macro_stop.is_set() or self._shutting_down or self._killswitch_active:
+            return "stopped"
+        if is_late is not None and is_late():
+            return "late"
+        # 오래 걸릴 수 있는 화면 조회를 먼저 끝내고, 커서는 그 뒤의 위치로 판단한다.
+        rects = self._live_screen_geometries()
+        cursor = self._read_cursor()
+        if cursor is None:
+            return "cursor_unknown"
+        if self._check_worker_failsafe(corner_failsafe, rects):
+            return "stopped"
+        fixed = tx is not None and ty is not None
+        points = [(tx, ty)] if fixed else []
+        if cursor_placed or not fixed:
+            points.append(cursor)
+        if not all(is_point_in_geometries(px, py, rects) for px, py in points):
+            return "monitor"
+        if fixed and cursor_placed and is_cursor_moved_away(*cursor, tx, ty):
+            return "moved"
+        if any(self._is_own_window_at(px, py) for px, py in points):
+            return "own_window"
+        return ""
+
+    def _release_held_buttons(self) -> bool:
+        """눌린 채 남은 버튼을 모두 뗀다. 해제 호출이 오래 걸릴 수 있어 GUI 스레드에서 직접 부르지 않는다."""
+        with self._release_lock:
+            for button in tuple(self._held_buttons):
+                for _ in range(3):
+                    try:
+                        self.mouse.release(button)
+                        self._held_buttons.discard(button)
+                        break
+                    except Exception as e:
+                        logging.error(f"마우스 버튼 해제 실패 ({button}): {e}")
+            return not self._held_buttons
+
+    def _release_held_buttons_within(self, timeout: float) -> bool:
+        """별도 스레드에서 남은 버튼을 떼고 최대 timeout초만 기다린다. 남은 버튼이 없으면 True."""
+        if not self._held_buttons:
+            return True
+        if self._release_thread is None or not self._release_thread.is_alive():
+            self._release_thread = threading.Thread(target=self._release_held_buttons, daemon=True)
+            self._release_thread.start()
+        self._release_thread.join(timeout=max(0.0, timeout))
+        return not self._held_buttons
+
+    def _move_cursor(self, x: int, y: int) -> bool:
+        """정지·종료가 아닐 때만 커서를 옮긴다."""
+        with self._press_lock:
+            if self.macro_stop.is_set() or self._shutting_down:
                 return False
+            self.mouse.position = (x, y)
+            return True
 
-        btn = Button.left
-        if "오른쪽" in click_type_str or "Right" in click_type_str:
-            btn = Button.right
+    def _press_and_release(self, button, count: int, is_late=None) -> str:
+        first_press = None
+        with self.mouse:
+            for _ in range(count):
+                try:
+                    with self._press_lock:
+                        # 마지막 확인. 이 아래로 누르기 전에 오래 걸릴 수 있는 호출을 넣지 않는다.
+                        if self._held_buttons:
+                            return "button_held"
+                        if first_press is None:
+                            if is_late is not None and is_late():
+                                return "late"
+                            first_press = _steady_now()
+                        elif _steady_now() - first_press > CLICK_LATE_TOLERANCE_S:
+                            return "late"
+                        if self.macro_stop.is_set() or self._killswitch_active or self._shutting_down:
+                            return "stopped"
+                        try:
+                            self._held_buttons.add(button)
+                            self.mouse.press(button)
+                        finally:
+                            # 누르는 사이 다른 스레드의 해제가 기록을 지웠어도 아래에서 반드시 다시 뗀다.
+                            self._held_buttons.add(button)
+                finally:
+                    released = self._release_held_buttons()
+                if not released:
+                    raise RuntimeError("마우스 버튼을 떼지 못했어요")
+        return "clicked"
 
+    def _perform_click(
+        self,
+        click_type_str,
+        x=None,
+        y=None,
+        *,
+        corner_failsafe: bool = False,
+        is_late=None,
+        pre_positioned: bool = False,
+    ) -> str:
+        """안전 검사를 통과했을 때만 누른다. 눌렀으면 "clicked", 아니면 누르지 않은 이유를 반환한다."""
+        button, count = Button.left, 1
         if "더블" in click_type_str or "Double" in click_type_str:
-            self.mouse.click(Button.left, 2)
-        else:
-            self.mouse.click(btn, 1)
+            count = 2
+        elif "오른쪽" in click_type_str or "Right" in click_type_str:
+            button = Button.right
 
-        cx, cy = self.mouse.position
-        self._safe_emit(self.bridge.click_done_signal, f"[딸깍] ({int(cx)}, {int(cy)}) 클릭 완료")
-        return True
+        fixed = x is not None and y is not None
+        reason = ""
+        # 옮기는 사이 사용자가 커서를 움직였으면 최대 3번까지 다시 맞춘다.
+        for _ in range(3 if fixed else 1):
+            if fixed:
+                if not pre_positioned:
+                    reason = self._click_block_reason(
+                        x, y, cursor_placed=False, corner_failsafe=corner_failsafe, is_late=is_late
+                    )
+                    if reason:
+                        return reason
+                if not self._move_cursor(x, y):
+                    return "stopped"
+                if not pre_positioned:
+                    # Event.wait(5ms)는 Windows 타이머 해상도 때문에 실제로는 약 15ms까지 늘어나
+                    # 짧은 반복 간격을 계속 밀어냈다. 5ms 정착은 time.sleep이 더 정확하며,
+                    # 이 짧은 대기가 끝난 직후 정지 상태를 다시 확인하므로 비상 정지 반응은 유지된다.
+                    time.sleep(CURSOR_SETTLE_SECONDS)
+                    if self.macro_stop.is_set():
+                        return "stopped"
+                pre_positioned = False
+
+            reason = self._click_block_reason(
+                x, y, cursor_placed=True, corner_failsafe=corner_failsafe, is_late=is_late
+            )
+            if not reason:
+                reason = self._press_and_release(button, count, is_late)
+                if reason == "clicked":
+                    cursor = self._read_cursor()
+                    where = f"({cursor[0]}, {cursor[1]}) " if cursor is not None else ""
+                    self._safe_emit(self.bridge.click_done_signal, f"[딸깍] {where}클릭 완료")
+                return reason
+            if reason != "moved":
+                break
+        return reason
+
+    def _report_click_blocked(self, reason: str):
+        """클릭하지 않고 끝낸 이유를 화면에 알린다. 사용자가 멈춘 경우는 이미 안내했으므로 생략한다."""
+        messages = {
+            "late": (
+                "예정 시각이 지나 클릭하지 않았어요",
+                "시스템 시각이 바뀌었거나 절전에서 돌아와 예정 시각을 놓쳤어요. 시각을 확인한 뒤 다시 시작해 주세요.",
+            ),
+            "monitor": (
+                "클릭할 위치가 화면 밖이라 클릭하지 않았어요",
+                "실행 중에 모니터 구성이 바뀌었어요. F8 키로 좌표를 다시 고정한 뒤 시작해 주세요.",
+            ),
+            "own_window": (
+                "클릭할 위치가 매크로 창 위라 클릭하지 않았어요",
+                "매크로 창을 옮기거나 최소화하고, 커서나 고정 좌표를 창 밖에 둔 뒤 다시 시작해 주세요.",
+            ),
+            "moved": (
+                "커서가 계속 움직여 클릭하지 않았어요",
+                "고정 좌표로 커서를 옮기지 못했어요. 마우스를 놓은 상태에서 다시 시작해 주세요.",
+            ),
+            "cursor_unknown": (
+                "커서 위치를 확인할 수 없어 클릭하지 않았어요",
+                "화면 잠금이나 권한 요청 창이 떠 있는지 확인한 뒤 다시 시작해 주세요.",
+            ),
+        }
+        if reason == "button_held":
+            self._report_held_buttons()
+        if reason not in messages:
+            return
+        title, body = messages[reason]
+        logging.warning(f"클릭하지 않음: {reason}")
+        self._safe_emit(self.bridge.status_signal, "중단됨 (누르지 않음)")
+        self._safe_emit(self.bridge.log_signal, f"[보호] {title}. {body}", "warning")
+        self._safe_emit(self.bridge.feedback_signal, "warning", title, body)
+        self._safe_emit(self.bridge.reset_ring_signal)
+
+    def _report_held_buttons(self):
+        """떼지 못한 버튼이 있어 새 시작을 막는다고 알린다 (어느 스레드에서든 호출 가능)."""
+        held = tuple(self._held_buttons)
+        names = "·".join({Button.left: "왼쪽", Button.right: "오른쪽"}.get(b, str(b)) for b in held) or "마우스"
+        title = "마우스 버튼이 눌린 채 남아 있어요"
+        body = (
+            f"{names} 버튼을 떼지 못해 매크로 시작을 막았어요. "
+            "그 버튼을 직접 한 번 눌렀다 뗀 뒤 다시 시작해 주세요. 계속되면 앱을 다시 열어 주세요."
+        )
+        self._safe_emit(self.bridge.status_signal, "중단됨 (버튼 해제 실패)")
+        self._safe_emit(self.bridge.log_signal, f"[ERROR] {title}. {body}", "error")
+        self._safe_emit(self.bridge.feedback_signal, "error", title, body)
 
     # ─── Start Macro ───
-    def _on_start(self, *, expected_stop_seq: int | None = None) -> bool:
-        if self._update_installing or self._killswitch_active:
+    def _on_start(self, *, expected_stop_seq: int | None = None, from_button: bool = False) -> bool:
+        if self._shutting_down or self._update_installing or self._killswitch_active:
             return False
 
         with self._hotkey_lock:
@@ -2255,7 +3023,13 @@ class MacroWindow(QMainWindow):
                 )
                 return False
 
+        # 앞 실행에서 떼지 못한 버튼이 있으면, 뗄 때까지 시작하지 않는다.
+        if not self._release_held_buttons_within(HELD_RELEASE_WAIT_S):
+            self._report_held_buttons()
+            return False
+
         self.feedback_banner.hide()
+        self._refresh_own_window_rect()
         if self._hotkeys_enabled:
             self._check_hotkey_listener_health()
         tab_idx = self.tabs.currentIndex()
@@ -2264,6 +3038,7 @@ class MacroWindow(QMainWindow):
         corner_failsafe = self.corner_failsafe_cb.isChecked()
         stop_on_move = self.stop_on_move_cb.isChecked()
         screen_rects = tuple(self._get_screen_geometries())
+        self._screen_rects_cache = screen_rects
 
         tx, ty = None, None
         if use_locked and self.locked_coords:
@@ -2310,7 +3085,7 @@ class MacroWindow(QMainWindow):
                 daemon=True,
             )
         elif tab_idx == 1:  # Scheduled
-            dt = self.schedule_dt.dateTime().toPython()
+            dt = _truncate_datetime_ms(self.schedule_dt.dateTime().toPython())
             ms_offset = self.schedule_ms.value()
             target_ts = dt.timestamp() + ms_offset / 1000.0
             if target_ts <= time.time():
@@ -2338,10 +3113,15 @@ class MacroWindow(QMainWindow):
                 )
                 interval_ms = MIN_INTERVAL_MS
             max_clicks = -1 if self.radio_infinite.isChecked() else self.click_count.value()
+            start_delay_s = self._button_start_delay_seconds if from_button else 0.0
             worker = threading.Thread(
                 target=self._worker_interval,
                 args=(interval_ms, max_clicks, click_type_str, tx, ty, corner_failsafe, screen_rects),
-                kwargs={"stop_on_move": stop_on_move, "run_id": next_run_id},
+                kwargs={
+                    "stop_on_move": stop_on_move,
+                    "run_id": next_run_id,
+                    "start_delay_s": start_delay_s,
+                },
                 daemon=True,
             )
         else:
@@ -2349,7 +3129,7 @@ class MacroWindow(QMainWindow):
 
         # join·검증 도중 F10 정지가 들어왔다면 macro_stop.clear()로 정지를 덮어쓰지 않고 즉시 중단한다.
         with self._hotkey_lock:
-            if self._stop_seq != expected_stop_seq:
+            if self._shutting_down or self._stop_seq != expected_stop_seq:
                 return False
             self._run_seq = next_run_id
             self.macro_stop.clear()
@@ -2357,6 +3137,9 @@ class MacroWindow(QMainWindow):
         self._failsafe_handled = False
         self._active_move_failsafe = bool(tab_idx == 2 and tx is not None and ty is not None and stop_on_move)
         self.macro_thread = worker
+        self._run_mode = tab_idx
+        self._run_started_ts = time.time()
+        self._run_target_ts = target_ts if tab_idx == 1 else 0.0
         self._set_running_ui(True)
         self.macro_thread.start()
 
@@ -2367,11 +3150,8 @@ class MacroWindow(QMainWindow):
         return True
 
     def _on_stop(self, *, _increment_seq: bool = True):
-        if _increment_seq:
-            with self._hotkey_lock:
-                self._stop_seq += 1
-        self.macro_stop.set()
-        self._update_status("중단됨 (STOPPED)")
+        self._request_stop(bump_seq=_increment_seq)
+        self._update_status("중단됨")
         self._append_log("[STATUS] 매크로를 중단했어요.", "error")
         self.countdown_ring.reset()
         self._set_running_ui(False)
@@ -2391,17 +3171,17 @@ class MacroWindow(QMainWindow):
             s = int(total % 60)
             logging.info(f'카운트다운 시작: {h}시간 {m}분 {s}초 (총 {total}초)')
             self._safe_emit(self.bridge.status_signal, f"카운트다운 {h}시간 {m}분 {s}초 대기 중...")
-            start = time.time()
-            target = start + total
+            # 시스템 시각이 바뀌어도 정해진 만큼만 기다리도록 벽시계 대신 경과 시간을 쓴다.
+            target = _steady_now() + total
 
             # 긴 타이머는 업데이트 빈도를 줄여서 안정성 확보
             update_interval = 0.5 if total > 600 else 0.1
 
-            while time.time() < target:
+            while _steady_now() < target:
                 if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
                     logging.info('카운트다운 사용자 중단')
                     return
-                remaining = max(0.0, target - time.time())
+                remaining = max(0.0, target - _steady_now())
                 self._safe_emit(self.bridge.countdown_tick, remaining, total)
                 if self.macro_stop.wait(min(update_interval, remaining)):
                     logging.info('카운트다운 사용자 중단')
@@ -2411,9 +3191,17 @@ class MacroWindow(QMainWindow):
                 return
 
             self._safe_emit(self.bridge.countdown_tick, 0, total)
-            logging.info('카운트다운 완료 - 클릭 실행')
-            if not self._perform_click(click_type, tx, ty):
+            outcome = self._perform_click(
+                click_type,
+                tx,
+                ty,
+                corner_failsafe=corner_failsafe,
+                is_late=lambda: _steady_now() - target > CLICK_LATE_TOLERANCE_S,
+            )
+            if outcome != "clicked":
+                self._report_click_blocked(outcome)
                 return
+            logging.info('카운트다운 완료 - 클릭 실행')
             self._safe_emit(self.bridge.status_signal, "완료")
             self._safe_emit(self.bridge.log_signal, "[완료] 카운트다운 클릭을 실행했어요.", "success")
             self._safe_emit(
@@ -2428,6 +3216,8 @@ class MacroWindow(QMainWindow):
             self._safe_emit(self.bridge.log_signal, f"[ERROR] {e}", "error")
             self._safe_emit(self.bridge.status_signal, "오류 발생")
         finally:
+            if not self._release_held_buttons():
+                self._report_held_buttons()
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
             self._safe_emit(self.bridge.release_sleep_signal, run_id)
             self._safe_emit(self.bridge.worker_finished_signal, run_id)
@@ -2438,30 +3228,59 @@ class MacroWindow(QMainWindow):
             logging.info(f'예약 클릭 시작: {dt_str}')
             self._safe_emit(self.bridge.status_signal, f"예약 대기 중: {dt_str}")
 
+            clock_offset = time.time() - _steady_now()
+            pre_positioned = False
             while True:
                 if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
                     logging.info('예약 클릭 사용자 중단')
                     return
                 now = time.time()
+                offset = now - _steady_now()
+                if abs(offset - clock_offset) > 1.0:
+                    self._safe_emit(
+                        self.bridge.log_signal,
+                        f"[알림] 시스템 시각이 {offset - clock_offset:+.1f}초 바뀌었어요. 바뀐 시각을 기준으로 판단해요.",
+                        "warning",
+                    )
+                    clock_offset = offset
                 remaining = target_ts - now
                 if remaining <= 0:
                     break
                 if remaining > 0.05:
-                    if self.macro_stop.wait(min(remaining - 0.02, 0.5)):
+                    pre_positioned = False
+                    if self.macro_stop.wait(min(remaining - 0.02, 0.1)):
                         logging.info('예약 클릭 사용자 중단')
                         return
-                else:
-                    while time.time() < target_ts:
-                        if self.macro_stop.is_set():
-                            return
-                    break
+                    continue
+                if tx is not None and ty is not None and not pre_positioned:
+                    # 커서를 미리 옮겨 두어 정각에 이동 대기(5ms)가 더해지지 않게 한다.
+                    reason = self._click_block_reason(
+                        tx, ty, cursor_placed=False, corner_failsafe=corner_failsafe
+                    )
+                    if reason:
+                        self._report_click_blocked(reason)
+                        return
+                    if not self._move_cursor(tx, ty):
+                        return
+                    pre_positioned = True
+                # 정밀 대기. 시각이 뒤로 가도 경과 시간 기준 50ms 안에 빠져나와 위에서 다시 판단한다.
+                spin_end = _steady_now() + remaining
+                while time.time() < target_ts and _steady_now() < spin_end:
+                    if self.macro_stop.is_set():
+                        return
 
-            if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
+            outcome = self._perform_click(
+                click_type,
+                tx,
+                ty,
+                corner_failsafe=corner_failsafe,
+                is_late=lambda: time.time() - target_ts > CLICK_LATE_TOLERANCE_S,
+                pre_positioned=pre_positioned,
+            )
+            if outcome != "clicked":
+                self._report_click_blocked(outcome)
                 return
-
             logging.info('예약 시각 도달 - 클릭 실행')
-            if not self._perform_click(click_type, tx, ty):
-                return
             actual = datetime.now().strftime("%H:%M:%S.%f")[:-3]
             self._safe_emit(self.bridge.status_signal, "완료")
             self._safe_emit(self.bridge.log_signal, f"[완료] 예약 클릭을 실행했어요 ({actual})", "success")
@@ -2476,6 +3295,8 @@ class MacroWindow(QMainWindow):
             self._safe_emit(self.bridge.log_signal, f"[ERROR] {e}", "error")
             self._safe_emit(self.bridge.status_signal, "오류 발생")
         finally:
+            if not self._release_held_buttons():
+                self._report_held_buttons()
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
             self._safe_emit(self.bridge.release_sleep_signal, run_id)
             self._safe_emit(self.bridge.worker_finished_signal, run_id)
@@ -2492,14 +3313,76 @@ class MacroWindow(QMainWindow):
         *,
         stop_on_move=True,
         run_id=None,
+        start_delay_s: float = 0.0,
     ):
         try:
             interval_s = interval_ms / 1000.0
             logging.info(f'반복 클릭 시작: 간격={interval_ms}ms, 횟수={"무한" if max_clicks == -1 else max_clicks}')
+
+            if start_delay_s and start_delay_s > 0:
+                delay_end = time.monotonic() + float(start_delay_s)
+                shown_sec = None
+                guide = (
+                    "클릭할 위치로 커서를 옮겨 주세요."
+                    if tx is None
+                    else "고정한 좌표를 클릭하니 마우스에서 손을 떼 주세요."
+                )
+                self._safe_emit(
+                    self.bridge.log_signal,
+                    f"[대기] 시작 버튼으로 실행해 {start_delay_s:g}초 뒤 반복 클릭을 시작해요. {guide}",
+                    "system",
+                )
+                while True:
+                    if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
+                        logging.info('반복 클릭 시작 대기 중 사용자 중단')
+                        return
+                    rem_delay = delay_end - time.monotonic()
+                    if rem_delay <= 0:
+                        break
+                    sec_left = max(1, int(rem_delay + 0.999))
+                    if sec_left != shown_sec:
+                        shown_sec = sec_left
+                        self._safe_emit(
+                            self.bridge.status_signal,
+                            f"{sec_left}초 뒤 반복 클릭 시작 대기 중...",
+                        )
+                    if self.macro_stop.wait(min(0.05, rem_delay)):
+                        logging.info('반복 클릭 시작 대기 중 사용자 중단')
+                        return
+
             self._safe_emit(self.bridge.status_signal, f"반복 클릭 중 (매 {interval_ms}ms)")
             clicks = 0
-            run_start = time.time()
+            run_start = _steady_now()
+            next_click_at = run_start
             has_locked_anchor = False
+            last_own_warn_ts = -10.0
+
+            def wait_for_next_click(deadline: float) -> str:
+                """다음 클릭 시각까지 정확하면서도 즉시 멈출 수 있게 기다린다.
+
+                threading.Event.wait()는 Windows에서 10~15ms씩 늦게 깨어나지만
+                정지 신호 즉시 깨어나고, time.sleep()은 정확하지만 신호로 깨울 수 없다.
+                그래서 긴 구간은 마감보다 약간 일찍 끝나는 Event.wait로 기다리고,
+                마지막 20ms만 짧은 time.sleep으로 나눠 정밀하게 맞춘다.
+                반환값은 "due"(시각 도달), "stopped"(정지), "runtime"(최대 실행 시간)이다.
+                """
+                coarse_margin = 0.020
+                while True:
+                    if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
+                        return "stopped"
+                    if has_locked_anchor and self._check_cursor_move_failsafe(stop_on_move, tx, ty):
+                        return "stopped"
+                    if _steady_now() - run_start >= MAX_RUNTIME_SECONDS:
+                        return "runtime"
+                    remaining = deadline - _steady_now()
+                    if remaining <= 0:
+                        return "due"
+                    coarse_wait = remaining - coarse_margin
+                    if coarse_wait > 0:
+                        if self.macro_stop.wait(min(0.01, coarse_wait)):
+                            return "stopped"
+                    else:
+                        time.sleep(min(0.002, remaining))
 
             while max_clicks == -1 or clicks < max_clicks:
                 # 매 클릭 직전(커서를 고정 좌표로 옮기기 전)에 정지·모서리·커서 이동을 검사한다.
@@ -2526,7 +3409,7 @@ class MacroWindow(QMainWindow):
                         f"최대 클릭 횟수({MAX_TOTAL_CLICKS:,}회)에 도달해 안전하게 멈췄어요.",
                     )
                     return
-                if time.time() - run_start >= MAX_RUNTIME_SECONDS:
+                if _steady_now() - run_start >= MAX_RUNTIME_SECONDS:
                     logging.warning(f'반복 클릭 최대 실행시간 도달: {clicks}회')
                     self._safe_emit(self.bridge.status_signal, "완료")
                     self._safe_emit(
@@ -2542,24 +3425,68 @@ class MacroWindow(QMainWindow):
                     )
                     return
 
-                if not self._perform_click(click_type, tx, ty):
+                wait_state = wait_for_next_click(next_click_at)
+                if wait_state == "stopped":
+                    logging.info(f'반복 클릭 사용자 중단 ({clicks}회 완료)')
+                    return
+                if wait_state == "runtime":
+                    # 루프 처음의 공통 최대 실행 시간 처리로 보내 같은 안내를 남긴다.
+                    continue
+
+                # 클릭 시작 시각 기준으로 판단해야 절전·긴 멈춤 뒤에 늦게 누르지 않는다.
+                # 안전 검사와 누름에 걸린 시간은 다음 차례에서 빼서 평균 간격을 유지한다.
+                due = next_click_at
+                late_after = due + INTERVAL_LATE_TOLERANCE_S
+
+                outcome = self._perform_click(
+                    click_type,
+                    tx,
+                    ty,
+                    corner_failsafe=corner_failsafe,
+                    is_late=lambda limit=late_after: _steady_now() > limit,
+                )
+                if outcome == "own_window":
+                    now_mono = time.monotonic()
+                    if now_mono - last_own_warn_ts >= 2.0:
+                        last_own_warn_ts = now_mono
+                        if tx is None:
+                            status = "대기 중 (커서를 매크로 창 밖으로 옮겨 주세요)"
+                            detail = "커서가 매크로 창 위에 있어 클릭을 건너뛰었어요. 창 밖으로 커서를 옮겨 주세요."
+                        else:
+                            status = "대기 중 (매크로 창을 고정 좌표 밖으로 옮겨 주세요)"
+                            detail = "고정 좌표가 매크로 창 위에 있어 클릭을 건너뛰었어요. 매크로 창을 옮기거나 최소화해 주세요."
+                        self._safe_emit(self.bridge.status_signal, status)
+                        self._safe_emit(self.bridge.log_signal, f"[보호] {detail}", "warning")
+                    # 매크로 창 보호 대기는 사용자가 위치를 고치는 시간이므로 새 주기를 지금부터 시작한다.
+                    # 기다리기 전에 정해야, 기다리는 사이 절전에 들어갔다 깨어난 것을 늦은 클릭으로 잡는다.
+                    next_click_at = _steady_now()
+                    if self.macro_stop.wait(0.05):
+                        return
+                    continue
+                if outcome == "moved" and not stop_on_move:
+                    # 커서 이동 중지를 끈 경우: 빗나간 위치는 누르지 않고 다음 차례에 다시 맞춘다.
+                    # 주기를 새로 잡지 않으면 5초 넘게 움직일 때 '늦은 클릭'으로 보고 멈춰 버린다.
+                    next_click_at = _steady_now()
+                    if self.macro_stop.wait(0.01):
+                        return
+                    continue
+                if outcome != "clicked":
+                    self._report_click_blocked(outcome)
                     return
                 if tx is not None and ty is not None:
                     has_locked_anchor = True
                 clicks += 1
                 self._safe_emit(self.bridge.interval_count_signal, clicks, max_clicks)
 
-                sleep_start = time.time()
-                while True:
-                    if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
-                        return
-                    if has_locked_anchor and self._check_cursor_move_failsafe(stop_on_move, tx, ty):
-                        return
-                    rem = interval_s - (time.time() - sleep_start)
-                    if rem <= 0:
-                        break
-                    if self.macro_stop.wait(min(0.01, rem)):
-                        return
+                next_click_at += interval_s
+                now_after_click = _steady_now()
+                lateness = now_after_click - next_click_at
+                if 0 < lateness <= INTERVAL_LATE_TOLERANCE_S:
+                    # 짧은 멈춤 뒤 몰아치기를 막는다. 이미 놓친 클릭은 건너뛰되
+                    # 원래 간격의 위상은 유지해 평균 간격이 흔들리지 않게 한다.
+                    missed_intervals = int(lateness // interval_s)
+                    if missed_intervals:
+                        next_click_at += missed_intervals * interval_s
 
             self._safe_emit(self.bridge.status_signal, "완료")
             self._safe_emit(self.bridge.log_signal, f"[완료] 반복 클릭을 끝냈어요 ({clicks}회)", "success")
@@ -2575,6 +3502,8 @@ class MacroWindow(QMainWindow):
             self._safe_emit(self.bridge.log_signal, f"[ERROR] {e}", "error")
             self._safe_emit(self.bridge.status_signal, "오류 발생")
         finally:
+            if not self._release_held_buttons():
+                self._report_held_buttons()
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
             self._safe_emit(self.bridge.release_sleep_signal, run_id)
             self._safe_emit(self.bridge.worker_finished_signal, run_id)
@@ -2586,22 +3515,37 @@ class MacroWindow(QMainWindow):
             and not self._force_close
             and self._interactive_dialogs
         ):
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Question)
+            box = MessageBox(self)
+            box.setIcon(MessageBox.Question)
             box.setWindowTitle("매크로 실행 중 종료")
             box.setTextFormat(Qt.PlainText)
             box.setText("매크로가 아직 실행 중이에요.\n지금 중단하고 앱을 종료할까요?")
-            stop_and_quit = box.addButton("매크로 중단하고 종료", QMessageBox.DestructiveRole)
-            keep_running = box.addButton("계속 실행", QMessageBox.RejectRole)
+            stop_and_quit = box.addButton("매크로 중단하고 종료", MessageBox.DestructiveRole)
+            keep_running = box.addButton("계속 실행", MessageBox.RejectRole)
             box.setDefaultButton(keep_running)
             box.exec()
             if box.clickedButton() != stop_and_quit:
                 event.ignore()
                 return
 
+        # 저장보다 먼저 멈춘다. 여기서부터 새 시작은 모두 거부되고, 대기열에 남은 F9 요청은 무효가 된다.
+        # 워커가 어디서 멈춰 있든 전체 기한 안에 닫는다. 늦게 깨어난 워커는 _shutting_down 을 보고
+        # 커서를 옮기지도 누르지도 않는다.
+        deadline = time.monotonic() + SHUTDOWN_DEADLINE_S
+
+        def remaining() -> float:
+            return max(0.0, deadline - time.monotonic())
+
         with self._hotkey_lock:
+            self._shutting_down = True
             self._f9_pressed = False
-        self.macro_stop.set()
+        stopped = self._request_stop(timeout=remaining())
+        if self._is_macro_running():
+            self.macro_thread.join(timeout=min(self._worker_join_timeout, remaining()))
+        released = self._release_held_buttons_within(remaining())
+        if not (stopped and released):
+            logging.error("종료 기한 안에 진행 중인 클릭을 정리하지 못했습니다.")
+        self._save_current_settings(include_geometry=True)
         self._release_sleep()
         if getattr(self, 'hotkey_health_timer', None) is not None:
             self.hotkey_health_timer.stop()
@@ -2614,37 +3558,33 @@ class MacroWindow(QMainWindow):
         event.accept()
 
 
+def set_app_user_model_id():
+    """작업 표시줄이 이 앱을 파이썬과 따로 묶게 한다. 창을 만들기 전에 한 번 부른다."""
+    if not IS_WINDOWS:
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p(APP_USER_MODEL_ID))
+    except (AttributeError, OSError) as exc:
+        logging.warning(f"작업 표시줄 이름을 정하지 못했습니다: {exc}")
+
+
 def main():
     log_path = setup_logging()
     instance_server = None
 
     try:
+        set_app_user_model_id()
         app = QApplication(sys.argv)
         if already_running():
             logging.info('이미 실행 중인 인스턴스를 활성화하고 종료합니다.')
             sys.exit(0)
 
-        icon_root = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-        app.setWindowIcon(QIcon(os.path.join(icon_root, "assets", "brand", "app.png")))
+        app.setApplicationName(APP_NAME)
+        app.setWindowIcon(app_icon())
         app.setStyle("Fusion")
-
-        # Pretendard (번들). 실패 시 시스템 한글 폰트로 폴백.
-        sans = "Pretendard" if load_app_fonts() else FALLBACK_SANS
-        app.setFont(QFont(sans, 10))
-
-        # Light palette (SsakSsak)
-        palette = QPalette()
-        palette.setColor(QPalette.Window, QColor(BG))
-        palette.setColor(QPalette.WindowText, QColor(TEXT))
-        palette.setColor(QPalette.Base, QColor(CARD))
-        palette.setColor(QPalette.AlternateBase, QColor(BG))
-        palette.setColor(QPalette.Text, QColor(TEXT))
-        palette.setColor(QPalette.Button, QColor(CARD))
-        palette.setColor(QPalette.ButtonText, QColor(TEXT))
-        palette.setColor(QPalette.Highlight, QColor(ACCENT))
-        palette.setColor(QPalette.HighlightedText, QColor("#ffffff"))
-        palette.setColor(QPalette.PlaceholderText, QColor(SUBTLE))
-        app.setPalette(palette)
+        load_app_fonts()  # 실패하면 시스템 한글 글꼴로 보인다.
+        app.setFont(ui_font(15))
+        app.setPalette(make_palette(system_theme()))
 
         # 단일 인스턴스 뮤텍스/서버를 MacroWindow 생성 전에 먼저 선점한다.
         # (기존 창이 응답 없는 상태일 때 새 단축키 리스너·업데이트 복구가 생성되는 것을 방지)
@@ -2658,12 +3598,12 @@ def main():
                 logging.info('동시 실행 감지로 기존 인스턴스를 활성화하고 종료합니다.')
             else:
                 logging.warning('기존 인스턴스가 응답하지 않아 안내 후 종료합니다.')
-                box = QMessageBox()
-                box.setIcon(QMessageBox.Information)
-                box.setWindowTitle("싹싹김치 매크로")
+                box = MessageBox()
+                box.setIcon(MessageBox.Information)
+                box.setWindowTitle(APP_NAME)
                 box.setTextFormat(Qt.PlainText)
                 box.setText(
-                    "싹싹김치 매크로가 이미 실행 중이지만 응답하지 않고 있어요.\n"
+                    "싹싹매크로가 이미 실행 중이지만 응답하지 않고 있어요.\n"
                     "기존 창을 닫거나 작업 관리자에서 종료한 뒤 다시 실행해 주세요."
                 )
                 box.exec()
