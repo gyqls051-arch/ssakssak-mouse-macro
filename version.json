@@ -5,5 +5,6 @@
   "killswitch_message": "",
   "download_url": "https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest",
   "release_notes": "새 이름 싹싹매크로와 새 화면, 설정 기억, 정지·안전 검사 보강과 오류 수정",
-  "release_tag": "v1.0.3"
+  "release_tag": "v1.0.3",
+  "sha256": "2b69ac55b5416eb62b0cf7d51dcb2eb12f4a016c9cb1acca2861d988d374ed7d"
 }
