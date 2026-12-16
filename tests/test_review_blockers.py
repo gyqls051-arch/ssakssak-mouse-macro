@@ -60,6 +60,8 @@ class ShiftedClock:
         self.late_calls = 0
         monkeypatch.setattr(macro_app.time, "time", self._time)
         monkeypatch.setattr(macro_app.time, "monotonic", lambda: REAL_MONOTONIC() + self.steady)
+        # macOS 의 _steady_now 는 time.monotonic 이 아닌 다른 시계를 읽는다
+        monkeypatch.setattr(macro_app, "_steady_now", lambda: REAL_MONOTONIC() + self.steady)
 
     def _time(self):
         self.calls += 1
