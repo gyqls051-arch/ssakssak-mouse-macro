@@ -178,7 +178,7 @@ def test_minor3_main_checks_mutex_before_window_and_warns_when_unresponsive(qapp
     msg_calls = []
 
     class SpyMessageBox:
-        Information = macro_app.QMessageBox.Information
+        Information = macro_app.MessageBox.Information
 
         def setIcon(self, icon):
             self.icon = icon
@@ -203,7 +203,7 @@ def test_minor3_main_checks_mutex_before_window_and_warns_when_unresponsive(qapp
     monkeypatch.setattr(macro_app, "load_app_fonts", lambda: False)
     monkeypatch.setattr(macro_app, "InstanceServer", LockedServer)
     monkeypatch.setattr(macro_app, "MacroWindow", window_ctor)
-    monkeypatch.setattr(macro_app, "QMessageBox", SpyMessageBox)
+    monkeypatch.setattr(macro_app, "MessageBox", SpyMessageBox)
 
     with pytest.raises(SystemExit) as exc_info:
         macro_app.main()

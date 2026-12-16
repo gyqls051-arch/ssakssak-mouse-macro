@@ -28,7 +28,7 @@ echo "[4/4] 앱 컴파일 및 ad-hoc 코드 서명... (Pretendard 폰트 포함)
 "$VENV_DIR/bin/pyinstaller" --noconfirm --onefile --windowed \
     --name "SsakSsakMacro" \
     --osx-bundle-identifier "com.ssakkimchi.macro" \
-    --icon "assets/brand/app.icns" --add-data "assets/brand:assets/brand" --add-data "fonts:fonts" \
+    --icon "assets/brand/app.icns" --add-data "assets/brand:assets/brand" --add-data "assets/promo:assets/promo" --add-data "assets/ui:assets/ui" --add-data "fonts:fonts" \
     app.py
 
 # 서명이 없으면 macOS가 실행 시마다 다른 앱으로 인식해

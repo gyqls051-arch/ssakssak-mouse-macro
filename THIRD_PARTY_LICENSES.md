@@ -1,6 +1,6 @@
 # Third-Party Licenses (제3자 오픈소스 라이선스 고지)
 
-**싹싹김치 마우스 매크로 (SsakSsak Macro)** 본체는 [싹싹김치 프리웨어 라이선스](LICENSE)에 따라 배포됩니다.  
+**싹싹매크로 (SsakSsak Macro)** 본체는 [싹싹김치 프리웨어 라이선스](LICENSE)에 따라 배포됩니다.  
 배포 실행 파일(`SsakSsakMacro.exe` / `SsakSsakMacro.app`) 및 저장소에는 아래 제3자 오픈소스 구성요소가 포함되거나 빌드 도구로 사용되며, 각 구성요소에는 해당 오픈소스 라이선스가 적용됩니다. 제3자 라이선스가 프리웨어 라이선스와 충돌하는 경우 해당 구성요소에는 제3자 라이선스가 우선합니다.
 
 ---
@@ -49,7 +49,7 @@
 - **저작권**: Copyright (c) 2021 Kil Hyung-jin (orioncactus)
 - **출처**: https://github.com/orioncactus/pretendard
 - **라이선스 전문**: https://scripts.sil.org/OFL
-- **포함 파일**: `fonts/Pretendard-Regular.ttf`, `Pretendard-Medium.ttf`, `Pretendard-SemiBold.ttf`, `Pretendard-Bold.ttf`, `Pretendard-Black.ttf`
+- **포함 파일**: `fonts/PretendardVariable.ttf`, 라이선스 전문 [fonts/LICENSE](fonts/LICENSE). 파일은 원본 그대로이며, 앱이 켜질 때 메모리에서 쓰는 굵기(600·700·800)만 고릅니다.
 - **고지**: 본 폰트는 SIL Open Font License 1.1 조건에 따라 앱 UI 표시 용도로 번들되며, 폰트 파일 자체의 단독 유료 판매는 금지됩니다.
 
 ---
@@ -65,11 +65,12 @@
 
 ---
 
-## 6. Lucide Icons / Feather Icons (앱 아이콘 자산)
+## 6. Lucide Icons / Feather Icons (화면 안 작은 아이콘)
 
 - **라이선스**: ISC License (Lucide Icons) / MIT License (Feather Icons 파생 아이콘)
 - **저작권**: Copyright (c) Lucide Icons and Contributors / Copyright (c) 2013-present Cole Bemis
 - **출처**: https://lucide.dev/
+- **쓰는 곳**: `ui_kit.py`의 단추 그림과 `assets/ui/`의 위아래 화살표. 앱 아이콘과 캐릭터 그림은 싹싹김치가 만든 그림입니다.
 - **전문 위치**: [assets/brand/LUCIDE-LICENSE.txt](assets/brand/LUCIDE-LICENSE.txt)
 
 ---
@@ -103,7 +104,7 @@
 | pynput | LGPL-3.0-only | `--onefile` 내부 모듈 번들 | 소스 실행 또는 `--onedir`/`--onefile` 재빌드 |
 | Pretendard | SIL OFL-1.1 | `fonts/*.ttf` 리소스 번들 | 해당 없음 |
 | PyInstaller | GPL-2.0-or-later + Bootloader Exception | 빌드 도구 / 부트로더 | 해당 없음 (예외 적용) |
-| Lucide / Feather | ISC / MIT | `assets/brand/` 아이콘 | 해당 없음 |
+| Lucide / Feather | ISC / MIT | `ui_kit.py`, `assets/ui/` 아이콘 | 해당 없음 |
 | six | MIT | `pynput` 전이 의존성 번들 | 해당 없음 |
 | PyObjC (macOS 전용) | MIT | macOS `.app` 내 `pynput` 백엔드 번들 | 해당 없음 |
 

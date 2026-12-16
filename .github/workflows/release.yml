@@ -53,7 +53,7 @@ jobs:
         run: pytest -o cache_dir="${{ runner.temp }}/pytest_macro"
 
       - name: Build exe
-        run: pyinstaller --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "fonts;fonts" app.py
+        run: pyinstaller --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "assets/promo;assets/promo" --add-data "assets/ui;assets/ui" --add-data "fonts;fonts" app.py
 
       - name: Sign and verify update executable
         id: sign
@@ -95,8 +95,9 @@ jobs:
           $argsList = @(
             "release", "create", "${{ github.ref_name }}",
             "--repo", "${{ github.repository }}",
-            "--title", "싹싹김치 마우스 매크로 v$ver",
-            "--generate-notes"
+            "--title", "싹싹매크로 v$ver",
+            "--generate-notes",
+            "--draft"
           )
           if ($signed -ne "true") {
             $unsignedNotice = @(
@@ -115,24 +116,3 @@ jobs:
           )
           & gh @argsList
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
-
-      - name: Bump version.json for auto-update
-        shell: pwsh
-        run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          $sha = "${{ steps.hash.outputs.sha256 }}"
-          $j = Get-Content version.json -Raw | ConvertFrom-Json
-          $j.latest_version = $ver
-          $j | Add-Member -NotePropertyName release_tag -NotePropertyValue "v$ver" -Force
-          $j | Add-Member -NotePropertyName sha256 -NotePropertyValue $sha -Force
-          $j | ConvertTo-Json -Depth 5 | Set-Content version.json -Encoding utf8
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add version.json
-          git diff --cached --quiet
-          if ($LASTEXITCODE -ne 0) {
-            git commit -m "chore: bump version.json to $ver [skip ci]"
-            git push origin HEAD:main
-          } else {
-            echo "version.json already at $ver — nothing to commit"
-          }

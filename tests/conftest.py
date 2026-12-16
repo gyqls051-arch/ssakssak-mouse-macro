@@ -10,6 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import pytest
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 
 import app as macro_app
@@ -35,6 +36,19 @@ class FakeMouse:
     def click(self, button, count=1):
         self.clicks.append((button, count, self._pos))
 
+    # 앱은 press/release로 나눠 누른다. 뗄 때 클릭 1회로 기록해 click()을 바꾼 하위 클래스도 그대로 동작한다.
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return None
+
+    def press(self, button):
+        pass
+
+    def release(self, button):
+        self.click(button, 1)
+
 
 @pytest.fixture(scope="session")
 def qapp():
@@ -44,20 +58,29 @@ def qapp():
     return app
 
 
+@pytest.fixture(autouse=True)
+def isolated_config_dir(tmp_path, monkeypatch):
+    """모든 테스트에서 사용자의 실제 설정 폴더를 절대 건드리지 않도록 임시 폴더로 격리한다."""
+    cfg_dir = tmp_path / "macro_config"
+    monkeypatch.setenv("SSAK_MACRO_CONFIG_DIR", str(cfg_dir))
+    return cfg_dir
+
+
 @pytest.fixture
-def make_window(qapp, monkeypatch):
+def make_window(qapp, monkeypatch, isolated_config_dir):
     created = []
     monkeypatch.setattr(macro_app, "prevent_sleep", MagicMock())
     monkeypatch.setattr(macro_app, "allow_sleep", MagicMock())
 
     def _factory(**kwargs):
         mouse = kwargs.pop("mouse_controller", None) or FakeMouse()
+        kwargs.setdefault("enable_hotkeys", False)
+        kwargs.setdefault("check_updates", False)
+        kwargs.setdefault("start_timers", False)
+        kwargs.setdefault("interactive_dialogs", False)
+        kwargs.setdefault("config_dir", isolated_config_dir)
         win = macro_app.MacroWindow(
-            enable_hotkeys=False,
-            check_updates=False,
             mouse_controller=mouse,
-            start_timers=False,
-            interactive_dialogs=False,
             **kwargs,
         )
         created.append(win)
@@ -73,3 +96,5 @@ def make_window(qapp, monkeypatch):
         win.close()
         win.deleteLater()
     qapp.processEvents()
+    # processEvents()만으로는 deleteLater가 실행되지 않아 창이 쌓이고 시험이 점점 느려진다.
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
