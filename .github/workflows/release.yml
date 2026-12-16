@@ -28,7 +28,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.12.10'  # THIRD_PARTY_LICENSES.md 에 적은 버전과 같아야 한다
 
       - name: Verify tag matches APP_VERSION and version_info.txt
         id: ver
@@ -53,7 +53,10 @@ jobs:
         run: pytest -o cache_dir="${{ runner.temp }}/pytest_macro"
 
       - name: Build exe
-        run: pyinstaller --noconfirm --onefile --windowed --version-file version_info.txt --name="SsakSsakMacro" --icon "assets/brand/app.ico" --add-data "assets/brand;assets/brand" --add-data "assets/promo;assets/promo" --add-data "assets/ui;assets/ui" --add-data "fonts;fonts" app.py
+        run: pyinstaller --noconfirm SsakSsakMacro.spec
+
+      - name: Check bundled parts and license texts
+        run: python tools/check_bundle.py dist/SsakSsakMacro.exe
 
       - name: Sign and verify update executable
         id: sign
@@ -112,7 +115,12 @@ jobs:
             "SHA256SUMS.txt",
             "THIRD_PARTY_LICENSES.md",
             "LICENSE",
-            "README.md"
+            "README.md",
+            "licenses/LGPL-3.0.txt",
+            "licenses/GPL-3.0.txt",
+            "licenses/QT-THIRD-PARTY.txt",
+            "licenses/PSF-2.0.txt",
+            "licenses/PYTHON-INCORPORATED.txt"
           )
           & gh @argsList
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }

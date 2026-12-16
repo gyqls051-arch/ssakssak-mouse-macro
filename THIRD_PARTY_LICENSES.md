@@ -8,6 +8,9 @@
 ## 1. Python 런타임 및 표준 라이브러리
 
 - **라이선스**: Python Software Foundation License 2.0 (`PSF-2.0`)
+- **버전 (Windows 실행 파일)**: CPython 3.12.10
+- **소스**: https://www.python.org/ftp/python/3.12.10/Python-3.12.10.tar.xz
+- **함께 둔 전문**: `licenses/PSF-2.0.txt`(Windows 배포본의 추가 조건 포함), `licenses/PYTHON-INCORPORATED.txt`(함께 든 구성요소)
 - **저작권**: Copyright (c) Python Software Foundation
 - **출처**: https://www.python.org/
 - **라이선스 전문**: https://docs.python.org/3/license.html
@@ -21,7 +24,17 @@
   - *참고*: Qt 6 / PySide6 / shiboken6에는 별도의 Qt 예외 조항(Qt Exception)이 적용되지 않으며, 표준 LGPL-3.0 조건이 그대로 적용됩니다.
 - **저작권**: Copyright (c) The Qt Company Ltd. and other contributors
 - **출처**: https://www.qt.io/qt-for-python
-- **소스 코드**: https://code.qt.io/cgit/pyside/pyside-setup.git/
+- **버전**: PySide6 6.11.1, shiboken6 6.11.1, Qt 6.11.1 (고치지 않은 공식 배포본)
+- **소스 (이 배포본과 같은 버전)**:
+  - PySide6 · shiboken6: https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.1-src/pyside-setup-everywhere-src-6.11.1.tar.xz
+  - Qt Base: https://download.qt.io/official_releases/qt/6.11/6.11.1/submodules/qtbase-everywhere-src-6.11.1.tar.xz
+  - Qt SVG: https://download.qt.io/official_releases/qt/6.11/6.11.1/submodules/qtsvg-everywhere-src-6.11.1.tar.xz
+  - Qt Image Formats: https://download.qt.io/official_releases/qt/6.11/6.11.1/submodules/qtimageformats-everywhere-src-6.11.1.tar.xz
+  - Qt Translations: https://download.qt.io/official_releases/qt/6.11/6.11.1/submodules/qttranslations-everywhere-src-6.11.1.tar.xz
+- **함께 둔 전문**: `licenses/LGPL-3.0.txt`, `licenses/GPL-3.0.txt`, Qt 안에 든 제3자 구성요소는 `licenses/QT-THIRD-PARTY.txt`
+- This software is based in part on the work of the Independent JPEG Group.
+- Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.
+- **교체와 분석**: 이 LGPL 라이브러리를 고친 것으로 바꿔 쓰거나, 그 수정본을 디버깅하려고 역분석하는 것은 본 앱의 라이선스가 막지 않습니다.
 - **라이선스 전문**: https://www.gnu.org/licenses/lgpl-3.0.html
 - **번들 방식 (`--onefile` vs `--onedir`) 및 사용자 교체 권리 (LGPL-3.0 제4조)**:
   - 현재 배포되는 단일 실행 파일(`SsakSsakMacro.exe`, `SsakSsakMacro.app`)은 **PyInstaller `--onefile`** 모드로 패키징되어 있습니다.
@@ -92,6 +105,21 @@
 - **출처**: https://github.com/ronaldoussoren/pyobjc
 - **라이선스 전문**: https://github.com/ronaldoussoren/pyobjc/blob/master/pyobjc-core/License.txt
 - **포함 방식**: macOS 빌드(`SsakSsakMacro.app`)에서 `pynput`의 macOS 백엔드 의존성으로 번들에 포함됩니다. (Windows 빌드에는 포함되지 않습니다.)
+
+---
+
+## 9. OpenSSL (3.0.16, 3.5.9)
+
+- **라이선스**: Apache License 2.0 (전문: `licenses/PSF-2.0.txt` 안의 Apache License 2.0)
+- **소스**: https://github.com/openssl/openssl/releases
+- **포함 방식**: `libssl-3*.dll`, `libcrypto-3*.dll` (Python 의 `ssl` 과 Qt 의 TLS 플러그인용, Windows 실행 파일)
+
+---
+
+## 10. Microsoft Visual C++ 런타임 / Universal CRT
+
+- **라이선스**: Microsoft Distributable Code (`licenses/PSF-2.0.txt` 의 Windows 추가 조건)
+- **포함 방식**: `VCRUNTIME140*.dll`, `MSVCP140*.dll`, `ucrtbase.dll`, `api-ms-win-*.dll` 을 고치지 않고 포함
 
 ---
 
