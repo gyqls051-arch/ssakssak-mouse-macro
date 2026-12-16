@@ -16,7 +16,7 @@ macOS caveats: pynput needs Accessibility + Input Monitoring permissions (the ap
 # Run from source (requires PySide6 + pynput installed)
 python app.py
 
-# Build standalone EXE → dist\SsakSsakMacro.exe (Windows)
+# Build standalone EXE → dist\SsakSsakMacro.exe (Windows, from SsakSsakMacro.spec)
 .\build.bat
 ```
 
@@ -25,7 +25,7 @@ python app.py
 ./build_mac.sh
 ```
 
-Both build scripts invoke PyInstaller with `--onefile --windowed` and bundle `fonts/`, `assets/brand`, `assets/promo` and `assets/ui` via `--add-data` (a new asset folder must be added to `build.bat`, `build_mac.sh` and `release.yml`) (separator is `;` on Windows, `:` on macOS). `SsakSsakMacro.spec` exists but the build scripts regenerate the spec on every run (they don't invoke the existing .spec). The old browser-prototype files live in `legacy_unused/` and are never read by the app.
+Windows (`build.bat`, `release.yml`) builds from `SsakSsakMacro.spec`, which also drops unused Qt parts (Qt Virtual Keyboard is GPL-only and must never ship; `tools/check_bundle.py` checks the built exe). macOS (`build_mac.sh`) uses the PyInstaller command line. A new asset folder must be added to the spec and to `build_mac.sh`. The old browser-prototype files live in `legacy_unused/` and are never read by the app.
 
 Tests live in `tests/` (`pytest`, headless via `QT_QPA_PLATFORM=offscreen`):
 

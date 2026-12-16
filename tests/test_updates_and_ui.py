@@ -290,20 +290,12 @@ def test_offcut_banner_asset_included_in_all_packaging_configs():
     assert (img.width(), img.height()) == (1680, 200)
 
     # 배포 빌드 설정(Windows build.bat, macOS build_mac.sh, spec, GitHub Actions release.yml)에 모두 포함
-    build_bat = (root / "build.bat").read_text(encoding="utf-8")
-    assert '--add-data "assets/promo;assets/promo"' in build_bat
-
     build_mac_bytes = (root / "build_mac.sh").read_bytes()
     assert b"\r\n" not in build_mac_bytes  # .gitattributes LF 유지
     assert '--add-data "assets/promo:assets/promo"' in build_mac_bytes.decode("utf-8")
 
     spec_path = root / "SsakSsakMacro.spec"
-    if spec_path.is_file():
-        spec_text = spec_path.read_text(encoding="utf-8")
-        assert "('assets/promo', 'assets/promo')" in spec_text
-
-    release_yml = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    assert '--add-data "assets/promo;assets/promo"' in release_yml
+    assert "('assets/promo', 'assets/promo')" in spec_path.read_text(encoding="utf-8")
 
 
 def test_empty_state_and_log_html_escaping(make_window):

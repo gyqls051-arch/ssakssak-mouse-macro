@@ -9,6 +9,7 @@ venv/
 build/
 dist/
 *.spec
+!SsakSsakMacro.spec
 
 # Runtime logs
 macro_log.txt

@@ -241,10 +241,13 @@ def test_windows_file_info_and_names(monkeypatch):
 
 
 def test_ui_assets_are_bundled_everywhere():
-    for name, sep in (("build.bat", ";"), ("build_mac.sh", ":"), (".github/workflows/release.yml", ";")):
-        text = (ROOT / name).read_text(encoding="utf-8")
-        for folder in ("assets/brand", "assets/ui", "fonts"):
-            assert f'--add-data "{folder}{sep}{folder}"' in text, (name, folder)
+    mac = (ROOT / "build_mac.sh").read_text(encoding="utf-8")
+    spec = (ROOT / "SsakSsakMacro.spec").read_text(encoding="utf-8")
+    for folder in ("assets/brand", "assets/ui", "fonts"):
+        assert f'--add-data "{folder}:{folder}"' in mac, folder
+        assert f"('{folder}', '{folder}')" in spec, folder
+    for name in ("build.bat", ".github/workflows/release.yml"):
+        assert "SsakSsakMacro.spec" in (ROOT / name).read_text(encoding="utf-8"), name
     for rel in ("assets/ui/character.png", "fonts/PretendardVariable.ttf", "fonts/LICENSE", "assets/brand/app.ico"):
         assert (ROOT / rel).is_file(), rel
     for theme in THEMES:
