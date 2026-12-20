@@ -292,7 +292,15 @@ def test_installer_relaunches_after_the_marker_not_from_run_section():
     step = _code().split("procedure CurStepChanged", 1)[1]
     assert step.index("SaveStringToFile(ExpandConstant('{app}\\install-complete.txt')") < step.index("RelaunchApp();")
     assert "ssInstall" in step and "DeleteFile(ExpandConstant('{app}\\install-complete.txt'))" in step
-    assert "SweepStale" not in text and "DelTree" not in text and "RemoveDir(" not in text
+    assert "SweepStale" not in text and "DelTree" not in text and "DeleteUserData" not in text
+    code = _code()
+    assert "GetSHA256OfFile(" in code and "'# ssak-owned-v1'" in code
+    assert "CurUninstallStepChanged" in code and "usUninstall" in code
+    assert "kept changed file" in code and "PathChainHasReparse" in code and "TreeHasReparse" in code
+    assert "PrepareTransitionBackup" in code
+    files = (ROOT / "installer.iss").read_text(encoding="utf-8-sig").split("[Files]", 1)[1].split("[", 1)[0]
+    source_lines = [line for line in files.splitlines() if line.strip().startswith("Source:")]
+    assert source_lines and all("uninsneveruninstall" in line for line in source_lines)
     assert "install-complete.txt" == update_product.INSTALL_MARKER
     assert '#error dist\\{#MyDistDir}\\keep-list.txt' in text  # 목록이 없으면 설치 파일을 만들지 않는다
 
