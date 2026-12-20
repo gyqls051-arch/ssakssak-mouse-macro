@@ -100,27 +100,23 @@ def test_installer_is_per_user_korean_with_shortcuts_and_keeps_settings():
     assert "AppUserModelID: \"{#MyAppUserModelID}\"" in full
     # 설정 폴더(%LOCALAPPDATA%\SsakSsakMacro)는 앱과 같은 이름이고, 제거 기본값은 보존이다.
     assert prod_settings_dir() == "SsakSsakMacro"
-    # 제거 때 지우는 것은 설치 파일이 남긴 완료 표시 하나뿐이다(설정 폴더는 건드리지 않는다).
+    # 제거 때 지우는 것은 설치 파일이 남긴 완료 표시 하나뿐이다(설정 폴더는 묻지도 지우지도 않는다).
     assert full.count("[UninstallDelete]") == 1
     assert 'Type: files; Name: "{app}\\install-complete.txt"' in full
-    assert "MB_DEFBUTTON2" in full and "MB_YESNO" in full
-    assert "if not UninstallSilent then" in full
-    assert "DeleteUserData := False;" in full
-    assert "DelTree(Dir, True, True, True)" in full
+    assert "DeleteUserData" not in full and "DelTree" not in full and "CurUninstallStepChanged" not in full
+    assert "SweepStale" not in full and "keep-list.txt" in full
+    assert "설정 폴더에도 사용자가 저장한" in full
 
 
 def prod_settings_dir() -> str:
     return _prod_defines(_iss_text())["MySettingsDirName"]
 
 
-def test_uninstall_confirmation_mentions_portable_and_reports_delete_failure():
+def test_uninstall_does_not_delete_the_settings_folder():
     full = _full_text()
-    assert "무설치판의 설정과 {#MyDataName}도 함께 삭제됩니다" in full
-    assert "아니요(기본)를 선택하면 설정과 {#MyDataName}을 남겨 두어" in full
-    assert "PathStartsWith(Dir, AddBackslash(Base), True)" in full
-    assert "if Dir = '' then" in full
-    assert "not DelTree(Dir, True, True, True)" in full
-    assert "설정 폴더를 모두 지우지 못했습니다" in full
+    assert "DeleteUserData" not in full and "DelTree" not in full
+    assert "InitializeUninstall" not in full and "CurUninstallStepChanged" not in full
+    assert 'Type: files; Name: "{app}\\install-complete.txt"' in full
 
 
 def test_installer_ships_license_and_source_notice_files():

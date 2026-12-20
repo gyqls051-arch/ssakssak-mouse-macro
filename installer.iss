@@ -30,7 +30,7 @@
 
 #define MyAppVersion "1.0.6"
 #define MyAppExeName "SsakSsakMacro.exe"
-; 폴더형 빌드 결과(dist\SsakSsakMacro\). 옛 파일 정리 목록(keep-list.txt)도 그 안에 있다(tools\make_keep_list.py).
+; 폴더형 빌드 결과(dist\SsakSsakMacro\). 빌드 점검용 파일 목록(keep-list.txt)도 그 안에 있다(tools\make_keep_list.py).
 #define MyDistDir "SsakSsakMacro"
 #define MyRepoURL "https://github.com/gyqls051-arch/ssakssak-mouse-macro"
 ; 제거 확인 문구에 쓰는 기록 이름. 앱이 %LOCALAPPDATA% 에 저장하는 것.

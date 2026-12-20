@@ -38,7 +38,7 @@
 - **교체와 분석**: 이 LGPL 라이브러리를 고친 것으로 바꿔 쓰거나, 그 수정본을 디버깅하려고 역분석하는 것은 본 앱의 라이선스가 막지 않습니다.
 - **라이선스 전문**: https://www.gnu.org/licenses/lgpl-3.0.html
 - **번들 방식 (`--onefile` vs `--onedir`) 및 사용자 교체 권리 (LGPL-3.0 제4조)**:
-  - **Windows 배포본**(설치판 `SsakSsakMacro-Setup.exe`, 무설치판 `SsakSsakMacro-Portable.zip`)은 **PyInstaller `--onedir`**(폴더형)입니다. 설치 폴더의 `_internal/` 안 `.pyd`/`.dll` 파일을 호환되는 버전으로 직접 바꿔 넣을 수 있습니다(앱 안 업데이트가 `keep-list.txt` 로 옛 파일을 정리하므로, 직접 바꾼 파일은 다음 업데이트 때 새 버전 파일로 되돌아갑니다).
+  - **Windows 배포본**(설치판 `SsakSsakMacro-Setup.exe`, 무설치판 `SsakSsakMacro-Portable.zip`)은 **PyInstaller `--onedir`**(폴더형)입니다. 설치 폴더의 `_internal/` 안 `.pyd`/`.dll` 파일을 호환되는 버전으로 직접 바꿔 넣을 수 있습니다(새 설치 파일이 같은 경로의 포장 파일을 덮어쓰며, 설치기는 목록에 없는 파일을 임의로 지우지 않습니다).
   - **macOS 배포본**(`SsakSsakMacro.app`)은 **PyInstaller `--onefile`** 모드입니다. 이 경우 내부 `.pyd`/`.dll`/`.so` 파일이 실행 파일 아카이브 안에 압축되어 있어, 설치 폴더에서 파일을 직접 덮어쓰는 방식으로는 라이브러리를 교체할 수 없습니다.
   - 대신 LGPL-3.0에 따른 라이브러리 교체 권리를 행사하려면 아래 두 가지 방법을 사용할 수 있습니다:
     1. **소스에서 직접 실행**: 공식 저장소의 `app.py`와 `requirements.txt`를 사용해 원하는 호환 버전의 `PySide6`/`shiboken6`를 설치한 가상환경에서 `python app.py`로 실행
