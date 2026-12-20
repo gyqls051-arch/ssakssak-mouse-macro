@@ -292,7 +292,7 @@ def test_installer_relaunches_after_the_marker_not_from_run_section():
     step = _code().split("procedure CurStepChanged", 1)[1]
     assert step.index("SaveStringToFile(ExpandConstant('{app}\\install-complete.txt')") < step.index("RelaunchApp();")
     assert "ssInstall" in step and "DeleteFile(ExpandConstant('{app}\\install-complete.txt'))" in step
-    assert "Keep.Count >= 50" in step and "SweepStale(ExpandConstant('{app}\\_internal')" in step
+    assert "SweepStale" not in text and "DelTree" not in text and "RemoveDir(" not in text
     assert "install-complete.txt" == update_product.INSTALL_MARKER
     assert '#error dist\\{#MyDistDir}\\keep-list.txt' in text  # 목록이 없으면 설치 파일을 만들지 않는다
 
