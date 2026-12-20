@@ -174,6 +174,29 @@ def test_installer_refuses_folders_with_user_files_and_keeps_ownership_check():
     assert "Problem := CheckInstallDir(AppDir);" in code
 
 
+def _inno_expanded(value: str) -> str:
+    # [Setup] AppId 와 ExpandConstant 은 {{ 를 리터럴 { 하나로 확장한다.
+    return value.replace("{{", "{", 1)
+
+
+def test_uninstall_lookup_key_matches_registered_key():
+    text = _iss_text()
+    code = _common_text()
+    assert "AppId={#MyAppId}" in _full_text()
+    assert "function UninstallRegistryKey: String;" in code
+    assert "ExpandConstant('{#MyAppId}_is1')" in code
+    assert "Key := UninstallRegistryKey;" in code
+    assert "Uninstall\\{#MyAppId}_is1'" not in code
+    prod = _prod_defines(text)
+    test = _test_defines(text)
+    for defines in (prod, test):
+        registered = _inno_expanded(defines["MyAppId"]) + "_is1"
+        lookup = _inno_expanded(defines["MyAppId"] + "_is1")
+        assert registered == lookup
+        assert registered.startswith("{") and not registered.startswith("{{")
+    assert _inno_expanded(prod["MyAppId"]) != _inno_expanded(test["MyAppId"])
+
+
 def test_update_product_name_matches_exe_and_signing():
     info = (ROOT / "version_info.txt").read_text(encoding="utf-8")
     fields = dict(re.findall(r"StringStruct\('([^']+)','([^']+)'\)", info))
@@ -240,6 +263,10 @@ def test_release_workflow_limits_permissions_and_pins_tools():
     assert "${{ github.ref_name }}" not in workflow
     assert "$env:GITHUB_REF_NAME" in workflow
     assert "v(0|[1-9][0-9]{0,5})(\\.(0|[1-9][0-9]{0,5})){2}" in workflow
+    shared = workflow.split("Verify shared installer files match sibling repository", 1)[1].split("- uses:", 1)[0]
+    assert "if: startsWith(github.ref, 'refs/tags/')" in shared
+    assert "raw.githubusercontent.com/gyqls051-arch/ssakssak-chord-analyzer/main/installer_common.iss" in shared
+    assert "raw.githubusercontent.com/gyqls051-arch/ssakssak-chord-analyzer/main/tools/inno_sign.ps1" in shared
 
 
 def test_installer_common_fragment_is_included_and_matches_other_app():
