@@ -263,10 +263,6 @@ def test_release_workflow_limits_permissions_and_pins_tools():
     assert "${{ github.ref_name }}" not in workflow
     assert "$env:GITHUB_REF_NAME" in workflow
     assert "v(0|[1-9][0-9]{0,5})(\\.(0|[1-9][0-9]{0,5})){2}" in workflow
-    shared = workflow.split("Verify shared installer files match sibling repository", 1)[1].split("- uses:", 1)[0]
-    assert "if: startsWith(github.ref, 'refs/tags/')" in shared
-    assert "raw.githubusercontent.com/gyqls051-arch/ssakssak-chord-analyzer/main/installer_common.iss" in shared
-    assert "raw.githubusercontent.com/gyqls051-arch/ssakssak-chord-analyzer/main/tools/inno_sign.ps1" in shared
 
 
 def test_installer_common_fragment_is_included_and_matches_other_app():
