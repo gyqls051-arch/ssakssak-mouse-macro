@@ -45,7 +45,11 @@ def test_installer_identity_is_fixed_and_korean():
     assert prod["MyOutputBaseFilename"] == "SsakSsakMacro-Setup"
     assert prod["MyAppUserModelID"] == "SsakKimchi.MouseMacro"
     assert shared["MyAppExeName"] == "SsakSsakMacro.exe"
-    assert shared["MyAppVersion"] == "1.0.4"
+    version = re.search(r'APP_VERSION = "([^"]+)"', (ROOT / "app.py").read_text(encoding="utf-8"))[1]
+    assert shared["MyAppVersion"] == version
+    workflow = _workflow()
+    verify = workflow.split("Verify tag matches", 1)[1].split("- name:", 1)[0]
+    assert "installer.iss" in verify and "MyAppVersion" in verify
 
 
 def test_installer_is_per_user_korean_with_shortcuts_and_keeps_settings():
