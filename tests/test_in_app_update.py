@@ -295,6 +295,7 @@ def test_installer_relaunches_after_the_marker_not_from_run_section():
     assert "SweepStale" not in text and "DelTree" not in text and "DeleteUserData" not in text
     code = _code()
     assert "GetSHA256OfFile(" in code and "'# ssak-owned-v1'" in code
+    assert "SSAK_PACKAGE_LIST_NAME" in code and "SaveStringsToUTF8File" in code and "ScanOwnedFiles" not in code
     assert "CurUninstallStepChanged" in code and "usUninstall" in code
     assert "kept changed file" in code and "PathChainHasReparse" in code and "TreeHasReparse" in code
     assert "PrepareTransitionBackup" in code
