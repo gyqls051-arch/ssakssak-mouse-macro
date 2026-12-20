@@ -50,6 +50,14 @@ python app.py
 macOS는 **손쉬운 사용 + 입력 모니터링** 권한을 허용해야 클릭/단축키가 동작합니다
 (앱 첫 화면에 안내 표시됨).
 
+### 공용 설치 조각 사본 확인
+
+`installer_common.iss`와 `tools/inno_sign.ps1`은 두 저장소에 같은 사본으로 둡니다. 릴리스 전에 두 저장소를 나란히 복제한 상위 폴더에서 아래 PowerShell 한 줄로 줄바꿈 차이를 무시해 비교하세요.
+
+```powershell
+$ErrorActionPreference='Stop'; $m='ssakssak-mouse-macro'; $c='ssakssak-chord-analyzer'; 'installer_common.iss','tools/inno_sign.ps1' | ForEach-Object { $a=(Get-Content -Raw (Join-Path $m $_)) -replace "`r`n","`n"; $b=(Get-Content -Raw (Join-Path $c $_)) -replace "`r`n","`n"; if ($a -ne $b) { throw "공용 사본이 다릅니다: $_" } }; '공용 사본이 같습니다'
+```
+
 ## 테스트
 
 ```powershell
