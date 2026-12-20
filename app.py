@@ -1948,7 +1948,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.bridge.interval_count_signal.connect(self._on_interval_count)
 
         self._update_client = UpdateClient(
-            UpdateConfig(UPDATE_REPO, "SsakSsakMacro.exe", "portable", "SsakSsak Macro"),
+            UpdateConfig(UPDATE_REPO, "SsakSsakMacro.exe", "portable", APP_NAME),
             APP_VERSION,
             lambda data: self._safe_emit(self.bridge.update_signal, data),
         )
