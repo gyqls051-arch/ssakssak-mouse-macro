@@ -11,9 +11,18 @@ BANNED = re.compile(r"virtualkeyboard|qt6qml|qt6quick|qt6pdf|qpdf\.dll|opengl32s
 LICENSES = ("LGPL-3.0.txt", "GPL-3.0.txt", "QT-THIRD-PARTY.txt", "PSF-2.0.txt", "PYTHON-INCORPORATED.txt")
 
 
+# 앱 안 업데이트의 서명 확인에 필요한 부품. 빠지면 업데이트 확인이 조용히 실패하므로 빌드에서 막는다.
+SIGNATURE_PARTS = {
+    "cryptography(서명 확인)": re.compile(r"^cryptography/hazmat/bindings/_rust.*\.pyd$"),
+    "_cffi_backend": re.compile(r"^_cffi_backend.*\.pyd$"),
+}
+
+
 def problems(names):
     names = [n.replace("\\", "/") for n in names]
     found = [f"들어가면 안 되는 부품: {n}" for n in names if BANNED.search(n)]
+    found += [f"서명 확인 부품 없음: {label}" for label, pattern in SIGNATURE_PARTS.items()
+              if not any(pattern.search(n) for n in names)]
     found += [f"라이선스 전문 없음: {n}" for n in LICENSES if f"licenses/{n}" not in names]
     return found
 
