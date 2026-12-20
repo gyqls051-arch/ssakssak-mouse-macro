@@ -159,6 +159,7 @@ def test_keygen_fills_only_an_empty_public_key(tmp_path, capsys):
 def test_sign_command_writes_a_channel_file_the_app_accepts(tmp_path, monkeypatch, capsys):
     key_file = temp_key(tmp_path, monkeypatch)
     pub = ps.public_hex(ps.load_key(key_file))
+    monkeypatch.setattr(ps.pu, "PUBLIC_KEY", pub)
     setup = setup_file(tmp_path)
     size, digest = values(setup)
     monkeypatch.setattr(ps, "tag_commit", lambda version, repo=ps.ROOT: SOURCE)
@@ -331,7 +332,8 @@ def test_release_workflow_attests_the_setup_with_least_privilege():
     assert workflow.index("actions/attest-build-provenance@") < workflow.index("Publish release")
 
 
-def test_the_shipped_public_key_slot_is_empty_until_the_owner_fills_it():
+def test_the_shipped_public_key_matches_the_updater_configuration():
     import update_product
 
-    assert update_product.PUBLIC_KEY == "" and pu.PUBLIC_KEY == ""
+    assert re.fullmatch(r"[0-9a-f]{64}", update_product.PUBLIC_KEY)
+    assert pu.PUBLIC_KEY == update_product.PUBLIC_KEY
