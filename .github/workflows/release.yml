@@ -42,6 +42,8 @@ jobs:
           if ($tag -ne $app) { throw "version mismatch: tag=$tag app.py=$app" }
           $vinfo = (Select-String -Path version_info.txt -Pattern "StringStruct\('ProductVersion','([^']+)'\)").Matches.Groups[1].Value
           if ($tag -ne $vinfo) { throw "version mismatch: tag=$tag version_info.txt=$vinfo" }
+          $iss = (Select-String -Path installer.iss -Pattern '#define MyAppVersion "([^"]+)"').Matches.Groups[1].Value
+          if ($tag -ne $iss) { throw "version mismatch: tag=$tag installer.iss=$iss" }
           "version=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Install pinned build and test dependencies
