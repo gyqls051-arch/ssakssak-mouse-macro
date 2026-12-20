@@ -262,8 +262,11 @@ def test_installer_relaunches_after_the_marker_not_from_run_section():
 
 def test_installer_waits_for_the_apps_single_instance_lock_before_starting():
     iss = (ROOT / "installer.iss").read_text(encoding="utf-8-sig")
-    mutex = [line for line in iss.splitlines() if line.startswith("#define MyAppMutex")][0].split('"')[1]
+    test_part, prod_part = iss.split("#ifdef TestBuild", 1)[1].split("#else", 1)
+    test_mutex = test_part.split('#define MyAppMutex "', 1)[1].split('"')[0]
+    mutex = prod_part.split("#endif", 1)[0].split('#define MyAppMutex "', 1)[1].split('"')[0]
     assert mutex == "Local\\" + "SSAKSSAK_MACRO_SINGLE_INSTANCE_v1" == "Local\\" + single_instance.INSTANCE_KEY
+    assert test_mutex == mutex + "_Test"  # 시험 설치는 오너의 실제 앱을 기다리지 않는다
     code = _code()
     assert "CheckForMutexes('{#MyAppMutex}')" in code and "Waited < 60000" in code
     assert "ExpandConstant('{param:RELAUNCH|}') <> ''" in code  # 직접 설치할 때는 기다리지 않는다
