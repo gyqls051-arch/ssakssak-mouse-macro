@@ -4,4 +4,6 @@
 # 공용 동기화 원본(공용/sync_check.py)과 줄바꿈 포함 바이트 동일 유지
 LICENSE text eol=lf
 ssak_update.py text eol=lf
-ssak_installer.py text eol=crlf
+publisher_update.py -text
+update_controller.py -text
+installer_common.iss -text
