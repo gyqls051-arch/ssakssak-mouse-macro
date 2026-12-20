@@ -158,6 +158,42 @@ def test_progress_ready_installing_and_failure_are_drawn_from_the_state(make_win
     assert win.update_apply_btn.isHidden() is True
 
 
+def test_notice_shows_its_title_again_when_its_stage_changes(make_window, on, qapp):
+    """단추가 사라지며 초점이 아래 설정으로 넘어가 안내 제목이 화면 밖으로 밀리던 문제."""
+    win = make_window()
+    win.resize(940, 560)
+    win.show()
+    show_notice(win)
+    win._update_target = LATEST
+    qapp.processEvents()
+    bar = win.scroll_area.verticalScrollBar()
+
+    def title_is_visible():
+        qapp.processEvents()
+        view = win.scroll_area.viewport()
+        top = win.update_title_lbl.mapTo(view, win.update_title_lbl.rect().topLeft()).y()
+        return 0 <= top and top + win.update_title_lbl.height() <= view.height()
+
+    win.focusNextPrevChild(True)  # 키보드로 옮겨 다니는 중
+    win.update_apply_btn.setFocus()
+    for state, info in (("checking", {}), ("downloading", {"done": 1, "total": 100}), ("ready", {}), ("installing", {}),
+                        ("failed", {"code": "offline", "message": "x"})):
+        bar.setValue(bar.maximum())
+        assert bar.maximum() > 0
+        win._on_update_flow_state(state, info)
+        assert title_is_visible(), state
+        if state in ("checking", "downloading", "ready"):  # "installing" 에는 누를 단추가 없어 초점이 안내를 떠난다
+            assert win.update_banner.isAncestorOf(win.focusWidget()), state
+    # 내려받기 %만 바뀔 때는 사용자가 보던 자리를 그대로 둔다
+    win._on_update_flow_state("downloading", {"done": 2, "total": 100})
+    qapp.processEvents()
+    bar.setValue(bar.maximum())
+    kept = bar.value()
+    win._on_update_flow_state("downloading", {"done": 60, "total": 100})
+    qapp.processEvents()
+    assert kept > 0 and bar.value() == kept
+
+
 def test_handoff_closes_the_window_without_the_running_macro_question(make_window, on, monkeypatch):
     win = make_window()
     closed = []
