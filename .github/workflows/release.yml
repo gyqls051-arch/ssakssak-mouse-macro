@@ -29,6 +29,7 @@ jobs:
       SSAK_SIGN_TIMESTAMP: ${{ vars.SSAK_SIGN_TIMESTAMP }}
       SSAK_RELEASE_BUILD: "1"
       PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
       QT_QPA_PLATFORM: "offscreen"
     timeout-minutes: 30
     steps:
