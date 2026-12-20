@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from typing import Callable, Optional
 
@@ -24,7 +25,9 @@ else:
     _kernel32 = None
 
 
-INSTANCE_KEY = "SSAKSSAK_MACRO_SINGLE_INSTANCE_v1"
+# installer.iss 의 MyAppMutex(Local\ 뒤의 이름)와 같아야 한다(앱 안 업데이트 때 설치 프로그램이 앱이 끝나기를 기다린다).
+# SSAK_MACRO_INSTANCE_KEY 는 시험용: 실제로 쓰는 앱 창을 건드리지 않고 설치·다시 켜기를 시험할 때만 다른 이름을 준다.
+INSTANCE_KEY = os.environ.get("SSAK_MACRO_INSTANCE_KEY") or "SSAKSSAK_MACRO_SINGLE_INSTANCE_v1"
 HANDSHAKE_TIMEOUT_MS = 800
 RETRY_COUNT = 3
 

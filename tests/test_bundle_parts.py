@@ -23,11 +23,16 @@ def test_spec_drops_unused_qt_parts():
         built["datas"] = kwargs["datas"]
         return SimpleNamespace(binaries=list(entries), datas=list(entries), pure=[], scripts=[])
 
-    def exe(pyz, scripts, binaries, datas, *args, **kwargs):
+    def exe(pyz, scripts, binaries, *args, **kwargs):
+        assert kwargs.get("exclude_binaries") is True  # 폴더형: 부품은 exe 가 아니라 COLLECT 가 모은다
+        return "exe"
+
+    def collect(exe_part, binaries, datas, *args, **kwargs):
+        assert exe_part == "exe"
         shipped.extend([binaries, datas])
 
     code = (ROOT / "SsakSsakMacro.spec").read_text(encoding="utf-8")
-    exec(compile(code, "SsakSsakMacro.spec", "exec"), {"Analysis": analysis, "PYZ": lambda *a: None, "EXE": exe})
+    exec(compile(code, "SsakSsakMacro.spec", "exec"), {"Analysis": analysis, "PYZ": lambda *a: None, "EXE": exe, "COLLECT": collect})
     assert [[e[0] for e in part] for part in shipped] == [NEEDED, NEEDED]
     assert ("licenses", "licenses") in built["datas"]
     for name in check_bundle.LICENSES:

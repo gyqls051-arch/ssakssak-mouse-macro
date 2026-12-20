@@ -1,5 +1,6 @@
 # -*- mode: python -*-
-# Windows 배포용 단일 exe. build.bat 과 release.yml 이 이 파일로 만든다. macOS 는 build_mac.sh.
+# Windows 배포용 폴더형(onedir) 묶음 dist\SsakSsakMacro\. build.bat 과 release.yml 이 이 파일로 만든다. macOS 는 build_mac.sh.
+# 폴더형으로 바꾼 이유: 앱 안 업데이트가 설치 프로그램으로 파일을 바꾸고, 옛 파일을 목록(keep-list.txt)으로 정리할 수 있게 하려는 것이다.
 import os
 
 a = Analysis(
@@ -26,12 +27,20 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name='SsakSsakMacro',
     console=False,
     upx=False,
     version='version_info.txt',
     icon='assets/brand/app.ico',
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name='SsakSsakMacro',
 )

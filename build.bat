@@ -47,8 +47,8 @@ if errorlevel 1 (
 )
 
 echo.
-echo [4/4] Compiling standalone executable ...
-echo Resources (Pretendard fonts and brand icons) will be embedded inside the EXE.
+echo [4/4] Compiling the app folder (onedir) ...
+echo Resources (Pretendard fonts and brand icons) will be placed in dist\SsakSsakMacro\_internal.
 echo.
 "%VENV_PYINSTALLER%" --noconfirm SsakSsakMacro.spec
 if errorlevel 1 (
@@ -56,16 +56,22 @@ if errorlevel 1 (
     echo [ERROR] Compilation failed.
     goto end
 )
-"%VENV_PY%" tools\check_bundle.py dist\SsakSsakMacro.exe
+"%VENV_PY%" tools\check_bundle.py dist\SsakSsakMacro
 if errorlevel 1 (
-    echo [ERROR] Built EXE has parts that must not be shipped.
+    echo [ERROR] Built folder has parts that must not be shipped.
+    goto end
+)
+"%VENV_PY%" tools\make_keep_list.py dist\SsakSsakMacro
+if errorlevel 1 (
+    echo [ERROR] Could not write keep-list.txt.
     goto end
 )
 
 echo.
 echo ====================================================================
-echo  Standalone EXE is located at:
-echo  %~dp0dist\SsakSsakMacro.exe
+echo  The app folder is located at:
+echo  %~dp0dist\SsakSsakMacro\SsakSsakMacro.exe
+echo  Build the installer with: ISCC.exe installer.iss
 echo.
 echo  Global Python was NOT modified (.venv only).
 echo ====================================================================

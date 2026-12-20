@@ -16,7 +16,7 @@ macOS caveats: pynput needs Accessibility + Input Monitoring permissions (the ap
 # Run from source (requires PySide6 + pynput installed)
 python app.py
 
-# Build standalone EXE → dist\SsakSsakMacro.exe (Windows, from SsakSsakMacro.spec)
+# Build the app folder → dist\SsakSsakMacro\ (Windows onedir, from SsakSsakMacro.spec); installer: ISCC.exe installer.iss
 .\build.bat
 ```
 
@@ -57,5 +57,9 @@ Behaviour lives in `app.py`, appearance in `ui_kit.py`. Key structural pieces:
 - Status badge colors are driven by **ordered** substring matching on the status text inside `_update_status` (`"IDLE"` → idle, `"중단"` → stopped, `"완료"` → done, `"클릭"` → clicking, `"대기"` → armed). Order matters — the idle string `"대기 중 (IDLE)"` also contains `"대기"`, so `"IDLE"` is checked first. If you change status strings, update that matcher. The same state drives `_refresh_hero()`.
 - UI look: every colour lives in the `LIGHT` / `DARK` themes of `ui_kit.py` (white and warm grey base, teal only for the main button, selection, progress and focus). The theme follows the OS setting. Never write hex colours in `app.py`. No emoji, no gradients or shadows. Text is Pretendard from `fonts/PretendardVariable.ttf` via `load_app_fonts`; list a single family in QSS (fallback lists make Qt scan every font on the PC and use much more memory).
 - `_update_cursor_pos` also runs the corner failsafe, so never return early from it to save drawing. `_click_imminent()` only skips label updates right around a scheduled click.
-- In `version_info.txt`, `FileDescription`, `InternalName` and `ProductName` are the Korean display name `싹싹매크로`. The update check (`UpdateConfig` in `app.py`) and signing (`release.yml` `-Product`) compare `ProductName` exactly, so change all of them together.
+- In `version_info.txt`, `FileDescription`, `InternalName` and `ProductName` are the Korean display name `싹싹매크로`. The optional Authenticode signing (`release.yml` `-Product`) compares `ProductName` exactly, so change both together.
+
+## In-app update
+
+Installed edition only, and only once `update_product.PUBLIC_KEY` is filled (left empty until the owner makes the key; then the banner just opens the release page). `publisher_update.py` and `update_controller.py` are the SAME files in 싹싹창분할/싹싹곡분석 — change them everywhere or nowhere; per-app values live only in `update_product.py`. `cryptography` must stay lazily imported (only when checking). The macro never starts or installs an update while `_is_macro_running()`; `app.py` wires it in `_update_busy_reason`, `_on_update_flow_state`, `_save_for_update`. `installer_common.iss` waits for the single-instance lock (`MyAppMutex` = `Local\` + `single_instance.INSTANCE_KEY`), sweeps old `_internal` files by `keep-list.txt`, writes `install-complete.txt`, then relaunches. Windows build is onedir (`SsakSsakMacro.spec`); run `tools/make_keep_list.py` after PyInstaller. Owner-only signing: `tools/publisher_sign.py` (docs/AUTOMATIC-UPDATES.md).
 - Worker threads must marshal **all** widget access through `self.bridge` signals — including `countdown_ring` (use `reset_ring_signal`, never call `.reset()` from a worker).

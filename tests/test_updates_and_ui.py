@@ -32,7 +32,7 @@ def test_v120_check_for_update_passes_prefs_and_manual_without_auto_install(make
 def test_v120_new_and_force_update_show_notice_and_never_call_begin(make_window, monkeypatch, kind):
     win = make_window()
     begin_mock = MagicMock(return_value=True)
-    monkeypatch.setattr(win._update_client, "begin", begin_mock)
+    monkeypatch.setattr(win._update, "start", begin_mock)
 
     sha = "a" * 64
     win._on_update_result(
@@ -66,7 +66,7 @@ def test_v110_manual_update_does_not_call_begin_and_shows_reason_url_plaintext(m
     win = make_window()
     begin_mock = MagicMock()
     open_url_mock = MagicMock(return_value=True)
-    monkeypatch.setattr(win._update_client, "begin", begin_mock)
+    monkeypatch.setattr(win._update, "start", begin_mock)
     monkeypatch.setattr(macro_app.QDesktopServices, "openUrl", open_url_mock)
 
     manual_url = "https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest"
@@ -116,26 +116,20 @@ def test_v110_manual_update_hides_open_button_on_empty_or_untrusted_url(make_win
     assert win.update_open_btn.isHidden() is True
 
 
-def test_v110_install_error_restores_window_and_shows_reason_and_url(make_window):
+def test_v110_update_failure_restores_window_and_shows_reason_and_url(make_window):
+    import publisher_update
+
     win = make_window()
     win._update_installing = True
-    win.setEnabled(False)
+    win._last_update_info = {"manual_url": "https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest"}
 
-    manual_url = "https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest"
-    win._on_update_result(
-        {
-            "kind": "install_error",
-            "reason": "hash_mismatch",
-            "message": "파일이 공식 배포 정보와 일치하지 않아 설치를 멈췄습니다.",
-            "manual_url": manual_url,
-        }
-    )
+    win._on_update_flow_state("failed", {"code": "bad_digest", "message": publisher_update.FRIENDLY["bad_digest"]})
 
     assert win._update_installing is False
     assert win.isEnabled() is True
     assert win.update_banner.isHidden() is False
-    assert "SHA-256" in win.update_reason_lbl.text()
-    assert "일치하지 않아" in win.update_msg_lbl.text()
+    assert "공식 파일과 달라서" in win.update_msg_lbl.text()
+    assert "현재 앱은 계속 쓸 수 있어요" in win.update_msg_lbl.text()
     assert win.update_open_btn.isHidden() is False
 
 
@@ -381,7 +375,7 @@ def test_v120_auto_check_off_startup_fetches_once_for_killswitch_only(
     monkeypatch.setattr(macro_app, "check_for_update", fake_check_new_ver)
     win = make_window(config_dir=isolated_config_dir, check_updates=True)
     begin_mock = MagicMock()
-    monkeypatch.setattr(win._update_client, "begin", begin_mock)
+    monkeypatch.setattr(win._update, "start", begin_mock)
     qapp.processEvents()
 
     # 시작 시 안전 확인을 위해 version.json 요청은 1회 수행되지만, 새 버전 알림·다운로드는 전혀 실행되지 않는다.

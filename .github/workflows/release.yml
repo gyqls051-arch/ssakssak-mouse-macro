@@ -16,8 +16,11 @@ jobs:
   build:
     name: Build and verify release files
     runs-on: windows-latest
+    # 설치 파일의 GitHub 빌드 증명(attestation)을 남기려고 id-token · attestations 만 더 준다. 릴리스 쓰기 권한은 publish 에만 있다.
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     outputs:
       version: ${{ steps.ver.outputs.version }}
       signed: ${{ steps.signapp.outputs.signed }}
@@ -59,11 +62,14 @@ jobs:
       - name: Run unit tests
         run: pytest -o cache_dir="${{ runner.temp }}/pytest_macro"
 
-      - name: Build exe
+      - name: Build app folder (onedir)
         run: pyinstaller --noconfirm SsakSsakMacro.spec
 
       - name: Check bundled parts and license texts
-        run: python tools/check_bundle.py dist/SsakSsakMacro.exe
+        run: python tools/check_bundle.py dist/SsakSsakMacro
+
+      - name: Write keep-list.txt (old files the installer may clean up)
+        run: python tools/make_keep_list.py dist/SsakSsakMacro
 
       - name: Install pinned Inno Setup
         shell: pwsh
@@ -90,9 +96,9 @@ jobs:
             Write-Output "::warning::Code-signing secrets/vars (SSAK_SIGN_PFX, SSAK_SIGN_PASSWORD, SSAK_SIGN_THUMBPRINT, SSAK_SIGN_TIMESTAMP) are not configured; skipping Authenticode signing and publishing unsigned manual-update build."
             "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           } else {
-            ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe" -Product "싹싹매크로" -Version $env:RELEASE_VERSION
+            ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro/SsakSsakMacro.exe" -Product "싹싹매크로" -Version $env:RELEASE_VERSION
             "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            $sha = (Get-FileHash -LiteralPath "dist/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sha = (Get-FileHash -LiteralPath "dist/SsakSsakMacro/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
             "app_sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
 
@@ -123,19 +129,29 @@ jobs:
         shell: pwsh
         run: |
           ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro-Setup.exe" -Product "싹싹매크로" -Version $env:RELEASE_VERSION -VerifyOnly
-          $bundled = (Get-FileHash -LiteralPath "dist/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $bundled = (Get-FileHash -LiteralPath "dist/SsakSsakMacro/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($bundled -ne $env:APP_SHA256) { throw "The signed app executable changed while building the installer" }
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/SsakSsakMacro/*" -DestinationPath "dist/SsakSsakMacro-Portable.zip" -Force
+
+      - name: Attest Setup.exe build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/SsakSsakMacro-Setup.exe
 
       - name: Generate SHA256SUMS.txt
         id: hash
         shell: pwsh
         run: |
-          $files = "dist/SsakSsakMacro.exe", "dist/SsakSsakMacro-Setup.exe"
+          $files = "dist/SsakSsakMacro-Setup.exe", "dist/SsakSsakMacro-Portable.zip"
           $lines = foreach ($f in $files) {
             "{0}  {1}" -f (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $f -Leaf)
           }
           $lines | Set-Content -LiteralPath "SHA256SUMS.txt" -Encoding ascii
-          $sha = (Get-FileHash -LiteralPath "dist/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sha = (Get-FileHash -LiteralPath "dist/SsakSsakMacro-Setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Upload release files
@@ -143,8 +159,8 @@ jobs:
         with:
           name: release-files
           path: |
-            dist/SsakSsakMacro.exe
             dist/SsakSsakMacro-Setup.exe
+            dist/SsakSsakMacro-Portable.zip
             SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 3
@@ -183,14 +199,14 @@ jobs:
             $unsignedNotice = @(
               '> **미서명 Windows 수동 설치판 안내**',
               '> - 이 빌드는 코드 서명이 적용되지 않은 무료 미서명 배포본입니다. 처음 실행 시 **Windows SmartScreen** 경고가 표시될 수 있으며, `추가 정보` → `실행`으로 진행하거나 함께 첨부된 `SHA256SUMS.txt`로 파일 무결성을 대조해 주세요.',
-              '> - 자동 업데이트는 디지털 서명 검증 정책을 유지하므로, 미서명 빌드에서는 앱 내 자동 설치 대신 공식 릴리스 페이지에서 직접 다운로드하여 수동 업데이트해 주세요.',
-              '> - `SsakSsakMacro-Setup.exe`는 설치판(시작 메뉴·바탕 화면 바로 가기, 설정은 제거해도 기본 보존), `SsakSsakMacro.exe`는 무설치판입니다. 둘 다 같은 설정 폴더를 쓰고 SHA256SUMS.txt에 함께 들어 있습니다.'
+              '> - 앱 안 업데이트는 설치판에서, 게시자가 서명한 업데이트 목록이 이 버전을 가리킬 때만 쓸 수 있습니다. 무설치판과 서명 목록이 아직 없는 동안에는 공식 릴리스 페이지에서 직접 받아 주세요.',
+              '> - `SsakSsakMacro-Setup.exe`는 설치판(시작 메뉴·바탕 화면 바로 가기, 설정은 제거해도 기본 보존), `SsakSsakMacro-Portable.zip`은 무설치판(압축을 풀고 `SsakSsakMacro.exe` 실행)입니다. 둘 다 같은 설정 폴더를 쓰고 SHA256SUMS.txt에 함께 들어 있습니다.'
             ) -join "`n"
             $argsList += @("--notes", $unsignedNotice)
           }
           $argsList += @(
-            "dist/SsakSsakMacro.exe",
             "dist/SsakSsakMacro-Setup.exe",
+            "dist/SsakSsakMacro-Portable.zip",
             "SHA256SUMS.txt",
             "THIRD_PARTY_LICENSES.md",
             "LICENSE",
