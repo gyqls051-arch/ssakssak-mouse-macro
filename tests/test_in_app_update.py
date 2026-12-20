@@ -295,3 +295,71 @@ def test_shared_update_files_are_identical_in_the_sibling_app_when_present():
             pytest.skip("다른 앱 저장소가 없는 환경 (CI)")
         for other in sibling:
             assert other.read_bytes() == (ROOT / name).read_bytes(), (name, other)
+
+
+# ---------------------------------------------------------------- 오래 둔 안내: 누르면 조용히 한 번 다시 확인하고 이어 간다
+
+def _controller(tmp_path, code="ok", busy=lambda: "", monkeypatch=None):
+    monkeypatch.setattr(uc, "in_app_update_available", lambda: True)
+    ctl = uc.UpdateController("1.0.0", tmp_path, lambda fn: fn(), busy_reason=busy, run_async=False)
+    probes, events = [], []
+
+    class Updater:
+        def probe(self, latest):
+            probes.append(latest)
+            return code
+
+    ctl.updater = lambda: Updater()
+    ctl._session = FakeSession()
+    ctl.listener = lambda state, info: events.append((state, info))
+    return ctl, probes, events
+
+
+def test_stale_signed_result_is_rechecked_quietly_and_the_download_continues(tmp_path, monkeypatch):
+    ctl, probes, events = _controller(tmp_path, "ok", monkeypatch=monkeypatch)
+    ctl._signed[LATEST] = (True, time.time() - 700)  # 안내가 뜬 지 10분이 넘었다
+    assert ctl.start(LATEST) == ""
+    assert probes == [LATEST] and ctl._session.started == [LATEST] and events == []
+
+
+def test_a_fresh_result_starts_at_once_without_another_check(tmp_path, monkeypatch):
+    ctl, probes, _ = _controller(tmp_path, "ok", monkeypatch=monkeypatch)
+    ctl._signed[LATEST] = (True, time.time())
+    assert ctl.start(LATEST) == "" and probes == [] and ctl._session.started == [LATEST]
+
+
+def test_recheck_that_no_longer_matches_stops_with_the_reason_and_never_downloads(tmp_path, monkeypatch):
+    for code in ("no_channel", "not_ready", "bad_signature", "offline"):
+        ctl, probes, events = _controller(tmp_path, code, monkeypatch=monkeypatch)
+        assert ctl.start(LATEST) == ""  # 확인은 뒤에서 끝난다
+        assert probes == [LATEST] and ctl._session.started == [], code
+        assert events and events[0][0] == "failed" and events[0][1]["message"], code
+        assert ctl.signed_result(LATEST) is False
+
+
+def test_recently_failed_check_is_not_repeated_on_every_click(tmp_path, monkeypatch):
+    ctl, probes, _ = _controller(tmp_path, "ok", monkeypatch=monkeypatch)
+    ctl._signed[LATEST] = (False, time.time())
+    assert ctl.start(LATEST) == pu.FRIENDLY["no_channel"] and probes == [] and ctl._session.started == []
+
+
+def test_app_busy_before_or_during_the_recheck_still_blocks_the_download(tmp_path, monkeypatch):
+    ctl, probes, _ = _controller(tmp_path, "ok", busy=lambda: "매크로가 실행 중이라", monkeypatch=monkeypatch)
+    assert "실행 중" in ctl.start(LATEST) and probes == []  # 누를 때 바쁘면 확인도 하지 않는다
+    state = {"busy": ""}
+    ctl, probes, events = _controller(tmp_path, "ok", busy=lambda: state["busy"], monkeypatch=monkeypatch)
+    real = ctl.updater
+
+    class Late:
+        def probe(self, latest):
+            state["busy"] = "분석하는 중이라"  # 확인하는 사이 앱이 일을 시작했다
+            return "ok"
+    ctl.updater = lambda: Late()
+    assert ctl.start(LATEST) == ""
+    assert ctl._session.started == [] and events[0][0] == "failed" and "분석" in events[0][1]["message"]
+
+
+def test_without_public_key_start_never_checks_or_downloads(tmp_path, monkeypatch):
+    ctl, probes, _ = _controller(tmp_path, "ok", monkeypatch=monkeypatch)
+    monkeypatch.setattr(uc, "in_app_update_available", lambda: False)
+    assert ctl.start(LATEST) == pu.FRIENDLY["no_channel"] and probes == [] and ctl._session.started == []
