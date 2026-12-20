@@ -7,3 +7,4 @@ ssak_update.py text eol=lf
 publisher_update.py -text
 update_controller.py -text
 installer_common.iss -text
+licenses/PYTHON-RUNTIME-DISTRIBUTION.txt -text
