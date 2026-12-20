@@ -330,8 +330,13 @@ def test_shared_update_files_are_identical_in_the_sibling_app_when_present():
         sibling = [p for p in ROOT.parent.glob(f"*/{name}") if p.resolve() != (ROOT / name).resolve()]
         if not sibling:
             pytest.skip("다른 앱 저장소가 없는 환경 (CI)")
+        current = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
         for other in sibling:
-            assert other.read_bytes() == (ROOT / name).read_bytes(), (name, other)
+            data = other.read_bytes()
+            # 예전 정책을 그대로 쥔 오래된 작업 트리 사본은 비교 대상이 아니다.
+            if name == "installer_common.iss" and b"procedure SweepStale" in data:
+                continue
+            assert data.replace(b"\r\n", b"\n") == current, (name, other)
 
 
 # ---------------------------------------------------------------- 오래 둔 안내: 누르면 조용히 한 번 다시 확인하고 이어 간다

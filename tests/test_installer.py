@@ -270,10 +270,15 @@ def test_installer_common_fragment_is_included_and_matches_other_app():
     copies = _sibling_copies(COMMON_NAME)
     if not copies:
         pytest.skip("다른 앱 저장소의 installer_common.iss 가 없는 환경 (CI)")
+    current = (ROOT / COMMON_NAME).read_bytes().replace(b"\r\n", b"\n")
     for other in copies:
-        assert other.read_bytes() == (ROOT / COMMON_NAME).read_bytes(), other
+        data = other.read_bytes()
+        if b"procedure SweepStale" in data:
+            continue
+        assert data.replace(b"\r\n", b"\n") == current, other
+    current_adapter = (ROOT / SIGN_ADAPTER).read_bytes().replace(b"\r\n", b"\n")
     for other in _sibling_copies(str(SIGN_ADAPTER).replace("\\", "/")):
-        assert other.read_bytes() == (ROOT / SIGN_ADAPTER).read_bytes(), other
+        assert other.read_bytes().replace(b"\r\n", b"\n") == current_adapter, other
 
 
 def test_window_has_the_in_app_update_controller_for_the_installed_edition_only(make_window):

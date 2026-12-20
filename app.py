@@ -60,7 +60,7 @@ MODE_NAMES = ("카운트다운", "시간 지정", "반복 클릭")
 
 # ─── 버전 / 자동 업데이트 ───
 # 배포 시 APP_VERSION 과 릴리스 태그를 맞출 것 (CI 가 tag==APP_VERSION 검증).
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 UPDATE_REPO = "ssakssak-mouse-macro"
 # 이 앱의 공개 저장소 루트에 둔 version.json. CI 가 태그 릴리스 때 자동 갱신한다.
 VERSION_INFO_URL = f"https://raw.githubusercontent.com/gyqls051-arch/{UPDATE_REPO}/main/version.json"
