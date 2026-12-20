@@ -23,7 +23,11 @@
 ## 설치 / 실행
 
 ### 배포본
-`SsakSsakMacro.exe` (Windows) / `SsakSsakMacro.app` (macOS) — 파이썬 설치 불필요.
+- **설치판(Windows)**: `SsakSsakMacro-Setup.exe` — 관리자 권한 없이 사용자 폴더(`%LOCALAPPDATA%\Programs\SsakSsakMacro`)에 설치하고 시작 메뉴·바탕 화면에 `싹싹매크로` 바로 가기를 만듭니다. 제거할 때 설정은 기본으로 남겨 둡니다.
+- **무설치판(Windows)**: `SsakSsakMacro.exe` — 파이썬 설치 불필요, 실행하면 바로 씁니다.
+- **macOS**: `SsakSsakMacro.app`
+
+설치판과 무설치판은 같은 설정 폴더(`%LOCALAPPDATA%\SsakSsakMacro`)를 쓰므로 무설치판에서 쓰던 설정과 기록이 설치판에도 그대로 이어집니다.
 
 > 코드 서명이 없는 배포본은 처음 실행 시 Windows SmartScreen / macOS Gatekeeper 경고가 뜰 수 있으며, 자동 업데이트 대신 공식 릴리스 페이지 직접 다운로드 안내로 전환됩니다.
 

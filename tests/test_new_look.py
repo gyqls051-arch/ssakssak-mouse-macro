@@ -231,8 +231,9 @@ def test_windows_file_info_and_names(monkeypatch):
     info = (ROOT / "version_info.txt").read_text(encoding="utf-8")
     fields = dict(re.findall(r"StringStruct\('([^']+)','([^']+)'\)", info))
     assert fields["FileDescription"] == macro_app.APP_NAME == "싹싹매크로"
-    # 이미 나간 판의 업데이트 검사·설정·단일 인스턴스·작업 표시줄 고정에 쓰이는 값들은 그대로 유지한다.
-    assert fields["ProductName"] == "SsakSsak Macro" and fields["OriginalFilename"] == "SsakSsakMacro.exe"
+    # exe 속성의 제품명은 한글 표시 이름과 같고, 업데이트 검사·서명 검증도 같은 값을 쓴다.
+    assert fields["ProductName"] == fields["InternalName"] == "싹싹매크로"
+    assert fields["OriginalFilename"] == "SsakSsakMacro.exe"
     assert macro_app.APP_USER_MODEL_ID == "SsakKimchi.MouseMacro"
     assert macro_app.UPDATE_REPO == "ssakssak-mouse-macro"
     assert single_instance.INSTANCE_KEY == "SSAKSSAK_MACRO_SINGLE_INSTANCE_v1"
