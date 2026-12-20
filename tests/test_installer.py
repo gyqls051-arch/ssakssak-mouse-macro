@@ -2,13 +2,29 @@
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
+COMMON_NAME = "installer_common.iss"
+SIGN_ADAPTER = Path("tools") / "inno_sign.ps1"
+
+
+def _read_utf8_bom(path: Path) -> str:
+    raw = path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), f"{path.name} 는 UTF-8(BOM)이어야 한글이 안 깨진다"
+    return raw.decode("utf-8-sig")
 
 
 def _iss_text() -> str:
-    raw = (ROOT / "installer.iss").read_bytes()
-    assert raw.startswith(b"\xef\xbb\xbf"), "installer.iss 는 UTF-8(BOM)이어야 한글이 안 깨진다"
-    return raw.decode("utf-8-sig")
+    return _read_utf8_bom(ROOT / "installer.iss")
+
+
+def _common_text() -> str:
+    return _read_utf8_bom(ROOT / COMMON_NAME)
+
+
+def _full_text() -> str:
+    return _iss_text() + "\n" + _common_text()
 
 
 def _test_defines(text: str) -> dict:
@@ -29,8 +45,24 @@ def _workflow() -> str:
     return (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
 
 
+def _uses_actions(workflow: str) -> list:
+    return [line.strip() for line in workflow.splitlines() if re.match(r"\s*-?\s*uses:", line)]
+
+
+def _sibling_copies(rel: str) -> list:
+    copies = []
+    for path in ROOT.parent.glob(f"*/{rel}"):
+        if path.resolve() != (ROOT / rel).resolve() and path.is_file():
+            copies.append(path)
+    common = ROOT.parent / "공용" / rel
+    if common.is_file() and common.resolve() != (ROOT / rel).resolve():
+        copies.append(common)
+    return copies
+
+
 def test_installer_identity_is_fixed_and_korean():
     text = _iss_text()
+    full = _full_text()
     prod = _prod_defines(text)
     test = _test_defines(text)
     shared = _defines(text)
@@ -45,6 +77,7 @@ def test_installer_identity_is_fixed_and_korean():
     assert prod["MyOutputBaseFilename"] == "SsakSsakMacro-Setup"
     assert prod["MyAppUserModelID"] == "SsakKimchi.MouseMacro"
     assert shared["MyAppExeName"] == "SsakSsakMacro.exe"
+    assert 'AppId={#MyAppId}' in full and 'AppName={#MyAppName}' in full
     version = re.search(r'APP_VERSION = "([^"]+)"', (ROOT / "app.py").read_text(encoding="utf-8"))[1]
     assert shared["MyAppVersion"] == version
     workflow = _workflow()
@@ -53,34 +86,44 @@ def test_installer_identity_is_fixed_and_korean():
 
 
 def test_installer_is_per_user_korean_with_shortcuts_and_keeps_settings():
-    text = _iss_text()
-    assert "PrivilegesRequired=lowest" in text
-    assert "PrivilegesRequiredOverridesAllowed" not in text
-    assert "DefaultDirName={autopf}\\{#MyDirName}" in text
-    assert 'Name: "korean"; MessagesFile: "compiler:Languages\\Korean.isl"' in text
-    assert "AppName={#MyAppName}" in text
-    assert "UninstallDisplayName={#MyAppName}" in text
-    assert "VersionInfoProductName={#MyAppName}" in text
-    assert "VersionInfoDescription={#MyAppName} 설치" in text
-    assert 'Name: "{autoprograms}\\{#MyAppName}"' in text
-    assert 'Name: "{autodesktop}\\{#MyAppName}"' in text
-    assert "AppUserModelID: \"{#MyAppUserModelID}\"" in text
+    full = _full_text()
+    assert "PrivilegesRequired=lowest" in full
+    assert "PrivilegesRequiredOverridesAllowed" not in full
+    assert "DefaultDirName={autopf}\\{#MyDirName}" in full
+    assert 'Name: "korean"; MessagesFile: "compiler:Languages\\Korean.isl"' in full
+    assert "AppName={#MyAppName}" in full
+    assert "UninstallDisplayName={#MyAppName}" in full
+    assert "VersionInfoProductName={#MyAppName}" in full
+    assert "VersionInfoDescription={#MyAppName} 설치" in full
+    assert 'Name: "{autoprograms}\\{#MyAppName}"' in full
+    assert 'Name: "{autodesktop}\\{#MyAppName}"' in full
+    assert "AppUserModelID: \"{#MyAppUserModelID}\"" in full
     # 설정 폴더(%LOCALAPPDATA%\SsakSsakMacro)는 앱과 같은 이름이고, 제거 기본값은 보존이다.
     assert prod_settings_dir() == "SsakSsakMacro"
-    assert "UninstallDelete" not in text
-    assert "MB_DEFBUTTON2" in text and "MB_YESNO" in text
-    assert "if not UninstallSilent then" in text
-    assert "DeleteUserData := False;" in text
-    assert "DelTree(ExpandConstant('{localappdata}\\{#MySettingsDirName}'), True, True, True);" in text
+    assert "UninstallDelete" not in full
+    assert "MB_DEFBUTTON2" in full and "MB_YESNO" in full
+    assert "if not UninstallSilent then" in full
+    assert "DeleteUserData := False;" in full
+    assert "DelTree(Dir, True, True, True)" in full
 
 
 def prod_settings_dir() -> str:
     return _prod_defines(_iss_text())["MySettingsDirName"]
 
 
+def test_uninstall_confirmation_mentions_portable_and_reports_delete_failure():
+    full = _full_text()
+    assert "무설치판의 설정과 {#MyDataName}도 함께 삭제됩니다" in full
+    assert "아니요(기본)를 선택하면 설정과 {#MyDataName}을 남겨 두어" in full
+    assert "PathStartsWith(Dir, AddBackslash(Base), True)" in full
+    assert "if Dir = '' then" in full
+    assert "not DelTree(Dir, True, True, True)" in full
+    assert "설정 폴더를 모두 지우지 못했습니다" in full
+
+
 def test_installer_ships_license_and_source_notice_files():
     text = _iss_text()
-    files = text.split("[Files]", 1)[1].split("[Icons]", 1)[0]
+    files = text.split("[Files]", 1)[1]
     for entry in ('Source: "dist\\{#MyAppExeName}"', 'Source: "LICENSE"', 'Source: "THIRD_PARTY_LICENSES.md"',
                   'Source: "README.md"', 'Source: "CHANGELOG.md"', 'Source: "licenses\\*"',
                   'Source: "fonts\\LICENSE"', 'Source: "assets\\brand\\LUCIDE-LICENSE.txt"'):
@@ -92,16 +135,43 @@ def test_installer_ships_license_and_source_notice_files():
         assert (ROOT / "licenses" / name).stat().st_size > 1000, name
 
 
-def test_installer_stops_only_this_app_inside_install_dir_before_overwrite():
-    text = _iss_text()
-    code = text.split("[Code]", 1)[1]
+def test_installer_closes_only_the_exact_exe_gracefully_without_path_in_command():
+    code = _common_text()
     assert "function PrepareToInstall(var NeedsRestart: Boolean): String;" in code
-    assert "Get-Process -Name ''SsakSsakMacro''" in code
-    assert "StartsWith($d, [StringComparison]::OrdinalIgnoreCase)" in code
-    assert "Stop-Process -Force" in code
-    assert "AppDir := ExpandConstant('{app}');" in code
-    # 바로 가기는 앱을 제거하면 Inno 가 함께 정리한다. 실행 중이면 설치 전에 {app} 안의 이 앱만 멈춘다.
-    assert 'Flags: nowait postinstall skipifsilent' in text
+    assert "function RunCloseScript(const AppDir: String; var ResultCode: Integer): Boolean;" in code
+    # 경로는 명령 문자열에 붙이지 않고 작업 폴더로 넘긴다.
+    assert "$dir = $PWD.ProviderPath" in code
+    assert "Join-Path $dir ''{#MyAppExeName}''" in code
+    assert "Exec(PsExe, Params, AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode)" in code
+    assert "EscapedDir" not in code and "StringChangeEx" not in code
+    assert "GetFullPath(''' +" not in code and "GetFullPath('''" not in code
+    # 설치 폴더의 그 exe 하나만 대상으로 한다(폴더 접두사 비교 아님).
+    assert "[string]::Equals([IO.Path]::GetFullPath($_.Path), $exe, [StringComparison]::OrdinalIgnoreCase)" in code
+    assert "StartsWith($d" not in code
+    # 강제 종료하지 않고 정상 종료를 먼저 요청하며, Exec 결과와 종료 코드를 모두 확인한다.
+    assert "Stop-Process" not in code and "-Force" not in code
+    assert "CloseMainWindow()" in code and "WaitForExit(20000)" in code
+    assert "Launched := RunCloseScript(AppDir, ResultCode);" in code
+    assert "if Launched and (ResultCode = 0) then" in code
+    assert "if Launched and (ResultCode = 2) then" in code
+    assert "앱을 닫은 뒤 다시 설치해 주세요." in code
+    assert "Flags: nowait postinstall skipifsilent" in _full_text()
+
+
+def test_installer_refuses_folders_with_user_files_and_keeps_ownership_check():
+    code = _common_text()
+    assert "function CheckInstallDir(const Dir: String): String;" in code
+    assert "function DirHasEntries(const Dir: String): Boolean;" in code
+    assert "function InstalledByUs(const Dir: String): Boolean;" in code
+    assert "RegQueryStringValue(HKEY_CURRENT_USER, Key, 'InstallLocation', Value)" in code
+    assert "RegQueryStringValue(HKEY_CURRENT_USER, Key, 'UninstallString', Value)" in code
+    assert "PathSame(NormalizedDir(Value), NormalizedDir(Dir))" in code
+    assert "DirExists(Dir) and DirHasEntries(Dir) and (not InstalledByUs(Dir))" in code
+    assert "새 폴더를 선택해 주세요." in code
+    assert "function NextButtonClick(CurPageID: Integer): Boolean;" in code
+    assert "if CurPageID = wpSelectDir then" in code
+    assert "WizardForm.DirEdit.Text" in code
+    assert "Problem := CheckInstallDir(AppDir);" in code
 
 
 def test_update_product_name_matches_exe_and_signing():
@@ -115,12 +185,36 @@ def test_update_product_name_matches_exe_and_signing():
         ROOT / "app.py").read_text(encoding="utf-8")
 
 
+def test_signing_happens_before_installer_and_verifies_bundled_app_and_uninstaller():
+    workflow = _workflow()
+    common = _common_text()
+    assert "Sign and verify app executable" in workflow
+    assert workflow.index("Sign and verify app executable") < workflow.index("Build installer")
+    assert workflow.index("Build installer") < workflow.index("Verify signed installer and bundled app")
+    sign_app = workflow.split("Sign and verify app executable", 1)[1].split("- name:", 1)[0]
+    assert './tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe"' in sign_app
+    assert "app_sha256" in sign_app
+    build = workflow.split("Build installer", 1)[1].split("- name:", 1)[0]
+    assert "/DSigned=1" in build and "/Sssak=" in build and "tools\\inno_sign.ps1" in build
+    assert "installer.iss" in build
+    verify = workflow.split("Verify signed installer and bundled app", 1)[1].split("- name:", 1)[0]
+    assert '-Artifact "dist/SsakSsakMacro-Setup.exe"' in verify and "-VerifyOnly" in verify
+    assert "dist/SsakSsakMacro.exe" in verify and "APP_SHA256" in verify
+    # ISCC 는 설치 파일과 제거기를 서명한다.
+    assert "#ifdef Signed" in common and "SignTool=ssak" in common and "SignedUninstaller=yes" in common
+    adapter = (ROOT / SIGN_ADAPTER).read_text(encoding="utf-8")
+    assert "sign_release.ps1" in adapter and "SSAK_SIGN_PRODUCT" in adapter and "SSAK_SIGN_VERSION" in adapter
+
+
 def test_release_workflow_builds_installer_and_lists_it_in_hashes_and_assets():
     workflow = _workflow()
-    assert "choco install innosetup --version=6.7.1" in workflow
-    assert 'ISCC.exe" installer.iss' in workflow
-    assert workflow.index("Build exe") < workflow.index("Build installer") < workflow.index("Sign and verify")
-    assert workflow.index("Build installer") < workflow.index("Generate SHA256SUMS.txt") < workflow.index("Publish release")
+    assert "choco install innosetup" not in workflow
+    assert "innosetup-6.7.1.exe" in workflow
+    assert "4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0" in workflow
+    assert 'Inno Setup 6\\ISCC.exe' in workflow
+    assert workflow.index("Build exe") < workflow.index("Build installer")
+    assert workflow.index("Build installer") < workflow.index("Generate SHA256SUMS.txt")
+    assert workflow.index("Generate SHA256SUMS.txt") < workflow.index("Publish release")
     hashes = workflow.split("Generate SHA256SUMS.txt", 1)[1].split("- name:", 1)[0]
     assert "dist/SsakSsakMacro.exe" in hashes and "dist/SsakSsakMacro-Setup.exe" in hashes
     publish = workflow.split("Publish release", 1)[1]
@@ -128,6 +222,35 @@ def test_release_workflow_builds_installer_and_lists_it_in_hashes_and_assets():
     assert '"dist/SsakSsakMacro-Setup.exe"' in publish
     # 무설치판 파일 이름과 업데이트 자산 이름은 그대로 둔다.
     assert 'UpdateConfig(UPDATE_REPO, "SsakSsakMacro.exe"' in (ROOT / "app.py").read_text(encoding="utf-8")
+
+
+def test_release_workflow_limits_permissions_and_pins_tools():
+    workflow = _workflow()
+    assert workflow.count("\npermissions:\n  contents: read\n") == 1
+    build = workflow.split("  build:\n", 1)[1].split("  publish:\n", 1)[0]
+    publish = workflow.split("  publish:\n", 1)[1]
+    assert "permissions:\n      contents: read" in build
+    assert "permissions:\n      contents: write" in publish
+    assert "contents: write" not in build
+    assert "needs: build" in publish
+    actions = _uses_actions(workflow)
+    assert actions, "actions 가 있어야 한다"
+    for line in actions:
+        assert re.search(r"@[0-9a-f]{40}\b", line), line
+    assert "${{ github.ref_name }}" not in workflow
+    assert "$env:GITHUB_REF_NAME" in workflow
+    assert "v(0|[1-9][0-9]{0,5})(\\.(0|[1-9][0-9]{0,5})){2}" in workflow
+
+
+def test_installer_common_fragment_is_included_and_matches_other_app():
+    assert '#include "installer_common.iss"' in _iss_text()
+    copies = _sibling_copies(COMMON_NAME)
+    if not copies:
+        pytest.skip("다른 앱 저장소의 installer_common.iss 가 없는 환경 (CI)")
+    for other in copies:
+        assert other.read_bytes() == (ROOT / COMMON_NAME).read_bytes(), other
+    for other in _sibling_copies(str(SIGN_ADAPTER).replace("\\", "/")):
+        assert other.read_bytes() == (ROOT / SIGN_ADAPTER).read_bytes(), other
 
 
 def test_update_client_uses_the_korean_product_name(make_window):

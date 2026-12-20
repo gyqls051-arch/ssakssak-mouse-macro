@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -14,8 +14,13 @@ concurrency:
 
 jobs:
   build:
-    name: Build exe and publish release
+    name: Build and verify release files
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      signed: ${{ steps.signapp.outputs.signed }}
     env:
       SSAK_SIGN_THUMBPRINT: ${{ vars.SSAK_SIGN_THUMBPRINT }}
       SSAK_SIGN_TIMESTAMP: ${{ vars.SSAK_SIGN_TIMESTAMP }}
@@ -24,20 +29,20 @@ jobs:
       QT_QPA_PLATFORM: "offscreen"
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12.10'  # THIRD_PARTY_LICENSES.md 에 적은 버전과 같아야 한다
 
-      - name: Verify tag matches APP_VERSION and version_info.txt
+      - name: Verify tag matches APP_VERSION, version_info.txt and installer.iss
         id: ver
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}" -replace '^v',''
-          if ($tag -notmatch '^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}$') {
-            throw "release tag must match vX.Y.Z: ${{ github.ref_name }}"
+          $refName = $env:GITHUB_REF_NAME
+          if ($refName -notmatch '^v(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}$') {
+            throw "release tag must match vX.Y.Z: $refName"
           }
+          $tag = $refName.Substring(1)
           $app = (Select-String -Path app.py -Pattern 'APP_VERSION = "([^"]+)"').Matches.Groups[1].Value
           if ($tag -ne $app) { throw "version mismatch: tag=$tag app.py=$app" }
           $vinfo = (Select-String -Path version_info.txt -Pattern "StringStruct\('ProductVersion','([^']+)'\)").Matches.Groups[1].Value
@@ -62,35 +67,64 @@ jobs:
 
       - name: Install pinned Inno Setup
         shell: pwsh
-        run: choco install innosetup --version=6.7.1 --allow-downgrade -y --no-progress
-
-      - name: Build installer
-        shell: pwsh
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe"
+          $expected = "4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0"
+          $installer = Join-Path $env:RUNNER_TEMP "innosetup-6.7.1.exe"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Inno Setup SHA-256 mismatch: $actual" }
+          Start-Process -FilePath $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-" -Wait
+          if (-not (Test-Path -LiteralPath "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { throw "Inno Setup 6.7.1 was not installed" }
 
-      - name: Sign and verify update executable and installer
-        id: sign
+      - name: Sign and verify app executable
+        id: signapp
         env:
           SSAK_SIGN_PFX: ${{ secrets.SSAK_SIGN_PFX }}
           SSAK_SIGN_PASSWORD: ${{ secrets.SSAK_SIGN_PASSWORD }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         shell: pwsh
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          $configuredSignVars = @(
-            $env:SSAK_SIGN_THUMBPRINT,
-            $env:SSAK_SIGN_TIMESTAMP,
-            $env:SSAK_SIGN_PFX,
-            $env:SSAK_SIGN_PASSWORD
-          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-          if (@($configuredSignVars).Count -eq 0) {
+          $configured = @($env:SSAK_SIGN_THUMBPRINT, $env:SSAK_SIGN_TIMESTAMP, $env:SSAK_SIGN_PFX, $env:SSAK_SIGN_PASSWORD) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          if (@($configured).Count -eq 0) {
             Write-Output "::warning::Code-signing secrets/vars (SSAK_SIGN_PFX, SSAK_SIGN_PASSWORD, SSAK_SIGN_THUMBPRINT, SSAK_SIGN_TIMESTAMP) are not configured; skipping Authenticode signing and publishing unsigned manual-update build."
             "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           } else {
-            ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe", "dist/SsakSsakMacro-Setup.exe" -Product "싹싹매크로" -Version $ver
+            ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe" -Product "싹싹매크로" -Version $env:RELEASE_VERSION
             "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            $sha = (Get-FileHash -LiteralPath "dist/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "app_sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
+
+      - name: Build installer
+        env:
+          SSAK_SIGN_PFX: ${{ secrets.SSAK_SIGN_PFX }}
+          SSAK_SIGN_PASSWORD: ${{ secrets.SSAK_SIGN_PASSWORD }}
+          SSAK_SIGN_PRODUCT: 싹싹매크로
+          SSAK_SIGN_VERSION: ${{ steps.ver.outputs.version }}
+          SIGNED: ${{ steps.signapp.outputs.signed }}
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          $isccArgs = @("installer.iss")
+          if ($env:SIGNED -eq "true") {
+            $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+            $signTool = '/Sssak=$q' + $ps + '$q -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $q' + (Join-Path $PWD "tools\inno_sign.ps1") + '$q $f'
+            $isccArgs = @("/DSigned=1", $signTool, "installer.iss")
+          }
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Verify signed installer and bundled app
+        if: steps.signapp.outputs.signed == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          APP_SHA256: ${{ steps.signapp.outputs.app_sha256 }}
+        shell: pwsh
+        run: |
+          ./tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro-Setup.exe" -Product "싹싹매크로" -Version $env:RELEASE_VERSION -VerifyOnly
+          $bundled = (Get-FileHash -LiteralPath "dist/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($bundled -ne $env:APP_SHA256) { throw "The signed app executable changed while building the installer" }
 
       - name: Generate SHA256SUMS.txt
         id: hash
@@ -104,21 +138,48 @@ jobs:
           $sha = (Get-FileHash -LiteralPath "dist/SsakSsakMacro.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+      - name: Upload release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files
+          path: |
+            dist/SsakSsakMacro.exe
+            dist/SsakSsakMacro-Setup.exe
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish draft release
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-files
+          path: .
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          SIGNED: ${{ needs.build.outputs.signed }}
         shell: pwsh
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          $signed = "${{ steps.sign.outputs.signed }}"
+          $refName = $env:GITHUB_REF_NAME
+          if ($refName -notmatch '^v(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}$') { throw "release tag must match vX.Y.Z: $refName" }
+          $ver = $env:RELEASE_VERSION
+          if ($refName -ne "v$ver") { throw "release tag and build version differ: $refName / $ver" }
           $argsList = @(
-            "release", "create", "${{ github.ref_name }}",
-            "--repo", "${{ github.repository }}",
+            "release", "create", $refName,
+            "--repo", $env:GITHUB_REPOSITORY,
             "--title", "싹싹매크로 v$ver",
             "--generate-notes",
             "--draft"
           )
-          if ($signed -ne "true") {
+          if ($env:SIGNED -ne "true") {
             $unsignedNotice = @(
               '> **미서명 Windows 수동 설치판 안내**',
               '> - 이 빌드는 코드 서명이 적용되지 않은 무료 미서명 배포본입니다. 처음 실행 시 **Windows SmartScreen** 경고가 표시될 수 있으며, `추가 정보` → `실행`으로 진행하거나 함께 첨부된 `SHA256SUMS.txt`로 파일 무결성을 대조해 주세요.',

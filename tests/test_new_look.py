@@ -173,6 +173,21 @@ def test_big_title_tells_current_state(show):
         assert win.hero_text.counter == ""
 
 
+def test_running_header_matches_button_and_keeps_rows_in_place(show, qapp):
+    win = show((940, 780), 2)
+    idle_hero, idle_view = win.hero.height(), win.scroll_area.viewport().height()
+    win._run_mode = 2
+    win._set_running_ui(True)
+    qapp.processEvents()
+    assert win.hero_text.title == "실행 중"
+    assert win.start_btn.text() == "실행 중…"
+    assert win.hero.height() == idle_hero
+    assert win.scroll_area.viewport().height() == idle_view
+    view_h = win.scroll_area.viewport().height()
+    top = win.click_type.mapTo(win.scroll_area.viewport(), QPoint(0, 0)).y()
+    assert top + win.click_type.height() <= view_h or top >= view_h
+
+
 def test_corner_stop_still_works_right_before_scheduled_click(show, monkeypatch):
     """정각 직전에는 글자만 안 바꾼다. 모서리 정지 검사는 쉬지 않는다."""
     win = show(mode=1)
