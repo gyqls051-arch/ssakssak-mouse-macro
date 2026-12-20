@@ -8,8 +8,9 @@
 ## 1. Python 런타임 및 표준 라이브러리
 
 - **라이선스**: Python Software Foundation License 2.0 (`PSF-2.0`)
-- **버전 (Windows 실행 파일)**: CPython 3.12.10
-- **소스**: https://www.python.org/ftp/python/3.12.10/Python-3.12.10.tar.xz
+- **버전 (Windows 실행 파일)**: CPython 3.12.16
+- **소스**: https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz
+- **Windows 런타임**: [python-build-standalone 20261215](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215). 전문은 licenses/PYTHON-RUNTIME-DISTRIBUTION.txt.
 - **함께 둔 전문**: `licenses/PSF-2.0.txt`(Windows 배포본의 추가 조건 포함), `licenses/PYTHON-INCORPORATED.txt`(함께 든 구성요소)
 - **저작권**: Copyright (c) Python Software Foundation
 - **출처**: https://www.python.org/

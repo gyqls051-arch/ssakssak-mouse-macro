@@ -33,9 +33,27 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12.10'  # THIRD_PARTY_LICENSES.md 에 적은 버전과 같아야 한다
+      - name: Set up verified Windows Python
+        shell: pwsh
+        run: |
+          $pin = Get-Content tools/release-python.json -Raw | ConvertFrom-Json
+          $archive = Join-Path $env:RUNNER_TEMP 'ssak-macro-python.tar.gz'
+          $install = Join-Path $env:RUNNER_TEMP 'ssak-macro-python'
+          Invoke-WebRequest -Uri $pin.source -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pin.sha256) {
+            throw 'Python runtime SHA-256 mismatch'
+          }
+          New-Item -ItemType Directory -Path $install | Out-Null
+          tar.exe -xzf $archive -C $install
+          if ($LASTEXITCODE -ne 0) { throw 'Python runtime extraction failed' }
+          $pythonDir = Join-Path $install 'python'
+          $python = Join-Path $pythonDir 'python.exe'
+          $version = & $python -c 'import platform, ssl; print(platform.python_version())'
+          if ($LASTEXITCODE -ne 0 -or $version -cne $pin.version) { throw 'Unexpected Python runtime version' }
+          $actualLicense = Get-FileHash (Join-Path $pythonDir 'LICENSE.txt') -Algorithm SHA256
+          $bundledLicense = Get-FileHash 'licenses/PYTHON-RUNTIME-DISTRIBUTION.txt' -Algorithm SHA256
+          if ($actualLicense.Hash -cne $bundledLicense.Hash) { throw 'Python runtime license mismatch' }
+          $pythonDir | Out-File $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Verify tag matches APP_VERSION, version_info.txt and installer.iss
         id: ver
@@ -57,13 +75,13 @@ jobs:
       - name: Install pinned build and test dependencies
         run: |
           python -m pip install --upgrade "pip>=24,<26"
-          pip install -r requirements-build.txt
+          python -m pip install -r requirements-build.txt
 
       - name: Run unit tests
-        run: pytest -o cache_dir="${{ runner.temp }}/pytest_macro"
+        run: python -m pytest -o cache_dir="${{ runner.temp }}/pytest_macro"
 
       - name: Build app folder (onedir)
-        run: pyinstaller --noconfirm SsakSsakMacro.spec
+        run: python -m PyInstaller --noconfirm SsakSsakMacro.spec
 
       - name: Check bundled parts and license texts
         run: python tools/check_bundle.py dist/SsakSsakMacro
@@ -215,7 +233,8 @@ jobs:
             "licenses/GPL-3.0.txt",
             "licenses/QT-THIRD-PARTY.txt",
             "licenses/PSF-2.0.txt",
-            "licenses/PYTHON-INCORPORATED.txt"
+            "licenses/PYTHON-INCORPORATED.txt",
+            "licenses/PYTHON-RUNTIME-DISTRIBUTION.txt"
           )
           & gh @argsList
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
