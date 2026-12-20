@@ -86,7 +86,8 @@ from ssak_update import (
     snooze_update_alerts,
     _is_safe_http_url,
 )
-from ssak_installer import Client as UpdateClient, Config as UpdateConfig
+import update_product
+from update_controller import UpdateController, in_app_update_available
 from single_instance import InstanceServer, already_running
 
 
@@ -714,6 +715,7 @@ class SignalBridge(QObject):
     reset_ring_signal = Signal()           # ask GUI thread to clear the ring
     release_sleep_signal = Signal(object)  # run_id (or None) -> release sleep prevention on GUI thread
     update_signal = Signal(dict)           # ssak_update 결과 → GUI 스레드로 marshal
+    ui_call = Signal(object)               # 일하는 스레드가 GUI 스레드에서 부를 함수를 넘긴다(앱 안 업데이트)
     failsafe_triggered_signal = Signal(int, int)  # corner failsafe (x, y)
     move_failsafe_triggered_signal = Signal(int, int, int, int)  # (cur_x, cur_y, anchor_x, anchor_y)
     worker_finished_signal = Signal(object)  # run_id (or None) -> restore GUI running state
@@ -1216,9 +1218,18 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.update_notes_lbl.hide()
         ub.addWidget(self.update_notes_lbl)
 
+        # 앱 안 업데이트(설치판 + 서명된 목록이 이 버전을 가리킬 때만 보인다). 아니면 아래 '직접 받기'만 보인다.
+        self.update_apply_btn = QPushButton("지금 업데이트")
+        self.update_apply_btn.setObjectName("bannerPrimaryBtn")
+        self.update_apply_btn.hide()
+        ub.addWidget(self.update_apply_btn)
         self.update_open_btn = QPushButton("공식 릴리스 페이지에서 직접 받기")
         self.update_open_btn.setObjectName("bannerPrimaryBtn")
         ub.addWidget(self.update_open_btn)
+        self.update_cancel_btn = QPushButton("취소")
+        self.update_cancel_btn.setObjectName("bannerSecondaryBtn")
+        self.update_cancel_btn.hide()
+        ub.addWidget(self.update_cancel_btn)
         self.update_retry_btn = QPushButton("다시 확인")
         self.update_snooze_btn = QPushButton(f"{SNOOZE_DAYS}일 동안 안 보기")
         self.update_skip_btn = QPushButton("이 버전 건너뛰기")
@@ -1259,7 +1270,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         layout.addWidget(self.feedback_banner)
 
         for button in (
-            self.update_open_btn, self.update_retry_btn, self.update_snooze_btn, self.update_skip_btn,
+            self.update_open_btn, self.update_apply_btn, self.update_cancel_btn, self.update_retry_btn,
+            self.update_snooze_btn, self.update_skip_btn,
             self.feedback_action_btn, self.hotkey_retry_btn,
         ):
             button.setCursor(Qt.PointingHandCursor)
@@ -1912,6 +1924,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
 
         self.update_open_btn.clicked.connect(self._open_manual_release_page)
         self.update_retry_btn.clicked.connect(lambda: self._start_update_check(user_initiated=True))
+        self.update_apply_btn.clicked.connect(self._on_update_apply_clicked)
+        self.update_cancel_btn.clicked.connect(self._on_update_cancel_clicked)
         self.update_close_btn.clicked.connect(self.update_banner.hide)
         self.update_snooze_btn.clicked.connect(self._on_snooze_update_clicked)
         self.update_skip_btn.clicked.connect(self._on_skip_update_clicked)
@@ -1966,14 +1980,21 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.bridge.click_done_signal.connect(lambda s: self._append_log(s, "success"))
         self.bridge.interval_count_signal.connect(self._on_interval_count)
 
-        self._update_client = UpdateClient(
-            UpdateConfig(UPDATE_REPO, "SsakSsakMacro.exe", "portable", APP_NAME),
+        # 앱 안 업데이트: 설치판 + 공개키가 있을 때만 켜진다(update_controller.py). 아니면 지금처럼 공식 릴리스 페이지만 연다.
+        self.bridge.ui_call.connect(lambda fn: fn())
+        self._update = UpdateController(
             APP_VERSION,
-            lambda data: self._safe_emit(self.bridge.update_signal, data),
+            self._config_path / "updates" / "publisher",
+            lambda fn: self._safe_emit(self.bridge.ui_call, fn),
+            busy_reason=self._update_busy_reason,
         )
+        self._update.listener = self._on_update_flow_state
+        self._update.precheck = self._save_for_update
+        self._update_target = ""  # 지금 받고 있거나 설치하려는 버전
+        self._update_apply_mode = ""  # 'start'(받기) · 'install'(설치하고 다시 켜기) · 'resume'(끝나지 않은 설치 다시 하기)
         self.bridge.update_signal.connect(self._on_update_result)
         if check_updates:
-            self._update_client.recover()
+            self._announce_update_outcome()
             self._start_update_check(user_initiated=False)
 
     # ─── Helpers ───
@@ -2092,6 +2113,9 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         allow_snooze: bool = False,
         skip_version: str = "",
         is_killswitch: bool = False,
+        apply_label: str = "",
+        apply_mode: str = "",
+        cancel_label: str = "",
     ):
         if self._killswitch_active and not is_killswitch:
             # 사용 중지 안내는 어떤 업데이트 안내·오류로도 덮어쓰지 않는다.
@@ -2111,7 +2135,12 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._current_manual_url = safe_url
         self._current_banner_version = str(skip_version or "").strip()
         self.update_open_btn.setText(open_label)
-        self.update_open_btn.setVisible(bool(safe_url))
+        self.update_open_btn.setVisible(bool(safe_url) and not apply_label)  # 앱 안 업데이트 단추가 있으면 '직접 받기'는 실패했을 때만 보인다
+        self._update_apply_mode = apply_mode if apply_label else ""
+        self.update_apply_btn.setText(apply_label)
+        self.update_apply_btn.setVisible(bool(apply_label))
+        self.update_cancel_btn.setText(cancel_label or "취소")
+        self.update_cancel_btn.setVisible(bool(cancel_label))
         self.update_retry_btn.setVisible(show_retry)
         self.update_close_btn.setVisible(allow_close)
         self.update_snooze_btn.setVisible(bool(allow_snooze))
@@ -2298,6 +2327,135 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         elif retry_btn is not None and clicked == retry_btn:
             self._start_update_check(user_initiated=True)
 
+    # ─── 앱 안 업데이트 (설치판 + 서명된 목록이 이 버전을 가리킬 때만) ───
+    def _update_busy_reason(self) -> str:
+        """매크로가 돌아가는 동안에는 받기도 설치도 시작하지 않는다. 이유를 한 문장으로 돌려준다."""
+        if self._is_macro_running():
+            return "매크로가 실행 중이라 업데이트를 시작하지 않았어요. 멈춘 뒤에 다시 눌러 주세요."
+        return ""
+
+    def _save_for_update(self) -> bool:
+        """설치 프로그램을 띄우기 전에 설정을 저장한다. 저장하지 못하면 False (업데이트를 멈추고 앱을 켜 둔다)."""
+        if self._loading_settings:
+            return False
+        try:
+            save_macro_settings(self._settings_path, self._collect_settings_dict(include_geometry=True))
+        except OSError as exc:
+            logging.warning(f"업데이트 전 설정 저장 실패: {exc}")
+            return False
+        return True
+
+    def _show_update_refused(self, reason: str):
+        self._append_log(f"[업데이트] {reason}", "warning")
+        self._show_feedback("warning", "업데이트를 시작하지 않았어요", reason)
+
+    def _on_update_apply_clicked(self):
+        if self._killswitch_active or self._shutting_down:
+            return
+        mode = self._update_apply_mode
+        if mode == "start":
+            reason = self._update.start(self._update_target)
+        elif mode == "install":
+            reason = self._update.confirm_install(minimized=False)
+        elif mode == "resume":
+            reason = self._update.resume()
+            if not reason:
+                self._update_installing = True
+                QTimer.singleShot(0, self._quit_for_update)
+        else:
+            return
+        if reason:
+            self._show_update_refused(reason)
+
+    def _on_update_cancel_clicked(self):
+        self._update.cancel()
+        if self.update_banner.isVisible() and self._update.state in ("idle", "cancelled"):
+            self._show_pending_update_banner()
+
+    def _show_pending_update_banner(self):
+        """받기를 그만둔 뒤 '새 버전이 있어요' 안내로 돌아간다."""
+        if self._last_update_info:
+            self._on_update_result(dict(self._last_update_info))
+        else:
+            self.update_banner.hide()
+
+    def _quit_for_update(self):
+        """설치 프로그램이 떠 있는 것을 확인한 뒤에만 불린다. 설정은 그 전에 저장했으므로 확인창 없이 닫기만 한다."""
+        if self._shutting_down:
+            return
+        self._force_close = True
+        self.close()
+
+    def _on_update_flow_state(self, state: str, info: dict):
+        if self._shutting_down:
+            return
+        target = self._update_target
+        label = f"v{target}" if target else "새 버전"
+        if state == "checking":
+            self._show_update_banner(
+                severity="info", title=f"{label} 받을 준비를 해요", reason="",
+                message="서명된 업데이트 정보를 확인하고 있어요.", show_retry=False, cancel_label="취소",
+            )
+        elif state == "downloading":
+            total = int(info.get("total") or 0)
+            pct = int(int(info.get("done") or 0) * 100 / total) if total > 0 else 0
+            self._show_update_banner(
+                severity="info", title=f"{label} 내려받는 중 {pct}%", reason="",
+                message="내려받는 동안에는 앱을 그대로 쓸 수 있어요.", show_retry=False, cancel_label="취소",
+            )
+        elif state == "ready":
+            self._show_update_banner(
+                severity="warning", title=f"{label} 설치할 준비가 됐어요", reason="",
+                message=str(info.get("blocked") or "설치하는 동안 앱이 닫혔다가 다시 열려요. 설정과 기록은 그대로예요."),
+                show_retry=False, apply_label="설치하고 다시 켜기", apply_mode="install", cancel_label="나중에",
+            )
+        elif state == "installing":
+            self._update_installing = True
+            self._show_update_banner(
+                severity="info", title="설치 프로그램을 여는 중이에요", reason="",
+                message="잠시 뒤 앱이 닫혔다가 다시 열려요.", show_retry=False, allow_close=False,
+            )
+        elif state == "handed_off":
+            QTimer.singleShot(0, self._quit_for_update)
+        elif state == "cancelled":
+            self._show_pending_update_banner()
+        elif state == "failed":
+            self._update_installing = False
+            code = str(info.get("code") or "unknown")
+            if code == "changed":
+                # 받는 사이 서명된 목록이 바뀌었다: 오래된 안내는 버리고 새 안내를 다시 불러온다
+                self._update.forget_signed()
+                self._start_update_check(user_initiated=True)
+                return
+            message = str(info.get("message") or "업데이트를 마치지 못했어요.")
+            self._append_log(f"[ERROR] 앱 안 업데이트 실패 ({code}): {message}", "error")
+            self._show_update_banner(
+                severity="error", title="업데이트를 완료하지 못했어요", reason="",
+                message=f"{message}\n현재 앱은 계속 쓸 수 있어요.",
+                manual_url=self._last_update_info.get("manual_url") or self._last_update_info.get("download_url") or "",
+                open_label="공식 릴리스 페이지에서 직접 받기",
+            )
+
+    def _announce_update_outcome(self):
+        """지난 앱 안 업데이트 시도의 결과를 한 번 알린다(설치판일 때만, 시도 기록이 있을 때만)."""
+        outcome = self._update.announce_outcome()
+        if outcome == "done":
+            self._show_feedback(
+                "success", "업데이트했어요", f"{APP_NAME}을 v{APP_VERSION}으로 업데이트했어요. 설정과 기록은 그대로예요."
+            )
+            self._append_log(f"[업데이트] v{APP_VERSION}으로 업데이트했어요.", "system")
+        elif outcome == "unfinished":
+            version = self._update.unfinished
+            self._update_target = version
+            self._show_update_banner(
+                severity="warning", title=f"v{version} 업데이트가 끝나지 않았어요", reason="",
+                message="받아 둔 설치 파일로 다시 설치할 수 있어요. 설치하는 동안 앱이 닫혔다가 다시 열려요. 설정과 기록은 그대로예요.",
+                manual_url=f"https://github.com/{update_product.REPOSITORY}/releases/latest",
+                open_label="공식 릴리스 페이지에서 직접 받기",
+                show_retry=False, apply_label="다시 설치하기", apply_mode="resume",
+            )
+            self._append_log(f"[업데이트] v{version} 업데이트가 끝나지 않았어요. 다시 설치할 수 있어요.", "warning")
+
     def _on_update_result(self, d):
         if not isinstance(d, dict) or self._shutting_down:
             return
@@ -2343,11 +2501,6 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
 
         if self._killswitch_active:
             # 사용 중지 안내가 항상 우선한다. 이후의 확인 결과는 로그에만 남긴다.
-            if kind == "install_ready":
-                self._update_client.cancel()
-            elif kind == "install_error":
-                self._update_installing = False
-                self.setEnabled(True)
             if was_manual_check:
                 self._append_log(
                     "[업데이트] 이 버전은 사용이 중지된 상태예요. 위쪽 사용 중지 안내를 확인해 주세요.",
@@ -2364,6 +2517,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                 return
             self._last_update_info = dict(d)
             latest = str(d.get("latest") or "").strip()
+            if latest and in_app_update_available() and self._update.signed_result(latest) is None:
+                # 서명된 목록이 이 버전을 가리키는지 먼저 조용히 본다. 만료·파일 없음이면 처음부터 '직접 받기'만 보인다.
+                self._update.probe(latest, lambda r=dict(d): self._on_update_result(r))
+                return
+            in_app = self._update.usable_for(latest)
             required = bool(d.get("required")) or kind == "force_update"
             reason = str(d.get("reason") or ("필수 업데이트" if required else ""))
             manual_url = str(d.get("manual_url") or d.get("download_url") or "")
@@ -2394,49 +2552,13 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                 show_retry=True,
                 allow_snooze=not required,
                 skip_version=latest if not required else "",
+                apply_label="지금 업데이트" if in_app else "",
+                apply_mode="start",
             )
+            self._update_target = latest
             log_tag = f" ({reason})" if reason else ""
             ver_label = f"v{latest}" if latest else "새 버전"
             self._append_log(f"[업데이트] {ver_label} 안내{log_tag}", "warning" if required else "system")
-            return
-
-        if kind == "install_ready":
-            # 자동 설치는 하지 않으므로 준비된 설치 요청이 들어와도 취소한다.
-            self._update_client.cancel()
-            return
-
-        if kind == "install_started":
-            self._force_close = True
-            self.close()
-            return
-
-        if kind == "install_error":
-            self._update_installing = False
-            self.setEnabled(True)
-            reason = d.get("reason", "unknown")
-            msg = d.get("message") or "업데이트를 완료하지 못했습니다."
-            manual_url = d.get("manual_url") or ""
-            full_msg = f"{msg}\n현재 앱은 계속 사용할 수 있어요."
-            self._show_update_banner(
-                severity="error",
-                title="업데이트를 완료하지 못했습니다",
-                reason=reason,
-                message=full_msg,
-                manual_url=manual_url,
-                open_label="공식 릴리스 페이지 열기",
-                allow_close=True,
-                show_retry=True,
-                allow_snooze=False,
-                skip_version="",
-            )
-            self._append_log(f"[ERROR] 업데이트 실패 ({reason}): {msg}", "error")
-            self._show_plain_message_box(
-                icon=MessageBox.Warning,
-                title="업데이트 보류",
-                text=full_msg,
-                manual_url=manual_url,
-                allow_retry=True,
-            )
             return
 
         if kind == "uptodate":

@@ -1,9 +1,10 @@
-"""빌드한 exe 안의 목록을 읽어, 빼야 할 Qt 부품이 있거나 라이선스 전문이 빠졌으면 실패한다. exe 는 실행하지 않는다.
+"""빌드한 폴더(dist/SsakSsakMacro/)의 파일 목록을 읽어, 빼야 할 Qt 부품이 있거나 라이선스 전문이 빠졌으면 실패한다. 앱은 실행하지 않는다.
 
-  python tools/check_bundle.py dist/SsakSsakMacro.exe
+  python tools/check_bundle.py dist/SsakSsakMacro
 """
 import re
 import sys
+from pathlib import Path
 
 # Qt Virtual Keyboard 는 GPL 전용이라 배포할 수 없고, 나머지는 앱이 쓰지 않는다. SsakSsakMacro.spec 이 뺀다.
 BANNED = re.compile(r"virtualkeyboard|qt6qml|qt6quick|qt6pdf|qpdf\.dll|opengl32sw", re.I)
@@ -17,10 +18,18 @@ def problems(names):
     return found
 
 
-if __name__ == "__main__":
-    from PyInstaller.archive.readers import CArchiveReader
+def folder_names(folder):
+    """폴더 안 모든 파일의 경로(폴더 기준, 슬래시). PyInstaller 6 은 부품을 _internal 안에 두므로 그 접두사는 뗀다."""
+    root = Path(folder)
+    names = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
+    return [n[len("_internal/"):] if n.startswith("_internal/") else n for n in names]
 
+
+if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    found = problems(CArchiveReader(sys.argv[1]).toc)
+    if not Path(sys.argv[1]).is_dir():
+        print(f"폴더가 아닙니다: {sys.argv[1]}")
+        raise SystemExit(1)
+    found = problems(folder_names(sys.argv[1]))
     print("\n".join(found) or "bundle ok")
     raise SystemExit(1 if found else 0)

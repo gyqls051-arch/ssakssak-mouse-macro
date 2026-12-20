@@ -26,6 +26,10 @@
 
 #define MyAppVersion "1.0.4"
 #define MyAppExeName "SsakSsakMacro.exe"
+; 폴더형 빌드 결과(dist\SsakSsakMacro\). 옛 파일 정리 목록(keep-list.txt)도 그 안에 있다(tools\make_keep_list.py).
+#define MyDistDir "SsakSsakMacro"
+; 앱의 단일 실행 잠금 이름(single_instance.py 의 INSTANCE_KEY 앞에 Local\). 앱 안 업데이트 때 앱이 끝나기를 기다리는 데 쓴다.
+#define MyAppMutex "Local\SSAKSSAK_MACRO_SINGLE_INSTANCE_v1"
 #define MyRepoURL "https://github.com/gyqls051-arch/ssakssak-mouse-macro"
 ; 제거 확인 문구에 쓰는 기록 이름. 앱이 %LOCALAPPDATA% 에 저장하는 것.
 #define MyDataName "기록"
@@ -33,7 +37,7 @@
 #include "installer_common.iss"
 
 [Files]
-Source: "dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\{#MyDistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; 라이선스·제3자 고지·소스 안내는 설치 폴더에도 함께 둔다.
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion

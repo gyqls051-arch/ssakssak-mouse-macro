@@ -100,7 +100,9 @@ def test_installer_is_per_user_korean_with_shortcuts_and_keeps_settings():
     assert "AppUserModelID: \"{#MyAppUserModelID}\"" in full
     # 설정 폴더(%LOCALAPPDATA%\SsakSsakMacro)는 앱과 같은 이름이고, 제거 기본값은 보존이다.
     assert prod_settings_dir() == "SsakSsakMacro"
-    assert "UninstallDelete" not in full
+    # 제거 때 지우는 것은 설치 파일이 남긴 완료 표시 하나뿐이다(설정 폴더는 건드리지 않는다).
+    assert full.count("[UninstallDelete]") == 1
+    assert 'Type: files; Name: "{app}\\install-complete.txt"' in full
     assert "MB_DEFBUTTON2" in full and "MB_YESNO" in full
     assert "if not UninstallSilent then" in full
     assert "DeleteUserData := False;" in full
@@ -124,7 +126,7 @@ def test_uninstall_confirmation_mentions_portable_and_reports_delete_failure():
 def test_installer_ships_license_and_source_notice_files():
     text = _iss_text()
     files = text.split("[Files]", 1)[1]
-    for entry in ('Source: "dist\\{#MyAppExeName}"', 'Source: "LICENSE"', 'Source: "THIRD_PARTY_LICENSES.md"',
+    for entry in ('Source: "dist\\{#MyDistDir}\\*"', 'Source: "LICENSE"', 'Source: "THIRD_PARTY_LICENSES.md"',
                   'Source: "README.md"', 'Source: "CHANGELOG.md"', 'Source: "licenses\\*"',
                   'Source: "fonts\\LICENSE"', 'Source: "assets\\brand\\LUCIDE-LICENSE.txt"'):
         assert entry in files, entry
@@ -204,8 +206,9 @@ def test_update_product_name_matches_exe_and_signing():
     product = re.search(r'-Product "([^"]+)"', workflow).group(1)
     assert fields["ProductName"] == product == "싹싹매크로"
     assert fields["InternalName"] == "싹싹매크로"
-    assert 'UpdateConfig(UPDATE_REPO, "SsakSsakMacro.exe", "portable", APP_NAME)' in (
-        ROOT / "app.py").read_text(encoding="utf-8")
+    import update_product
+    assert update_product.PRODUCT == "SsakSsakMacro" and update_product.EXE_NAME == "SsakSsakMacro.exe"
+    assert update_product.ASSET_NAME == _prod_defines(_iss_text())["MyOutputBaseFilename"] + ".exe"
 
 
 def test_signing_happens_before_installer_and_verifies_bundled_app_and_uninstaller():
@@ -215,14 +218,14 @@ def test_signing_happens_before_installer_and_verifies_bundled_app_and_uninstall
     assert workflow.index("Sign and verify app executable") < workflow.index("Build installer")
     assert workflow.index("Build installer") < workflow.index("Verify signed installer and bundled app")
     sign_app = workflow.split("Sign and verify app executable", 1)[1].split("- name:", 1)[0]
-    assert './tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro.exe"' in sign_app
+    assert './tools/sign_release.ps1 -Artifact "dist/SsakSsakMacro/SsakSsakMacro.exe"' in sign_app
     assert "app_sha256" in sign_app
     build = workflow.split("Build installer", 1)[1].split("- name:", 1)[0]
     assert "/DSigned=1" in build and "/Sssak=" in build and "tools\\inno_sign.ps1" in build
     assert "installer.iss" in build
     verify = workflow.split("Verify signed installer and bundled app", 1)[1].split("- name:", 1)[0]
     assert '-Artifact "dist/SsakSsakMacro-Setup.exe"' in verify and "-VerifyOnly" in verify
-    assert "dist/SsakSsakMacro.exe" in verify and "APP_SHA256" in verify
+    assert "dist/SsakSsakMacro/SsakSsakMacro.exe" in verify and "APP_SHA256" in verify
     # ISCC 는 설치 파일과 제거기를 서명한다.
     assert "#ifdef Signed" in common and "SignTool=ssak" in common and "SignedUninstaller=yes" in common
     adapter = (ROOT / SIGN_ADAPTER).read_text(encoding="utf-8")
@@ -235,16 +238,17 @@ def test_release_workflow_builds_installer_and_lists_it_in_hashes_and_assets():
     assert "innosetup-6.7.1.exe" in workflow
     assert "4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0" in workflow
     assert 'Inno Setup 6\\ISCC.exe' in workflow
-    assert workflow.index("Build exe") < workflow.index("Build installer")
+    assert workflow.index("Build app folder (onedir)") < workflow.index("Write keep-list.txt") < workflow.index("Build installer")
     assert workflow.index("Build installer") < workflow.index("Generate SHA256SUMS.txt")
     assert workflow.index("Generate SHA256SUMS.txt") < workflow.index("Publish release")
     hashes = workflow.split("Generate SHA256SUMS.txt", 1)[1].split("- name:", 1)[0]
-    assert "dist/SsakSsakMacro.exe" in hashes and "dist/SsakSsakMacro-Setup.exe" in hashes
+    assert "dist/SsakSsakMacro-Portable.zip" in hashes and "dist/SsakSsakMacro-Setup.exe" in hashes
     publish = workflow.split("Publish release", 1)[1]
-    assert '"dist/SsakSsakMacro.exe"' in publish
+    assert '"dist/SsakSsakMacro-Portable.zip"' in publish
     assert '"dist/SsakSsakMacro-Setup.exe"' in publish
-    # 무설치판 파일 이름과 업데이트 자산 이름은 그대로 둔다.
-    assert 'UpdateConfig(UPDATE_REPO, "SsakSsakMacro.exe"' in (ROOT / "app.py").read_text(encoding="utf-8")
+    # 설치 파일 이름은 앱 안 업데이트가 받는 고정 이름과 같다(update_product.ASSET_NAME).
+    import update_product
+    assert f'"dist/{update_product.ASSET_NAME}"' in publish
 
 
 def test_release_workflow_limits_permissions_and_pins_tools():
@@ -276,11 +280,16 @@ def test_installer_common_fragment_is_included_and_matches_other_app():
         assert other.read_bytes() == (ROOT / SIGN_ADAPTER).read_bytes(), other
 
 
-def test_update_client_uses_the_korean_product_name(make_window):
+def test_window_has_the_in_app_update_controller_for_the_installed_edition_only(make_window):
     win = make_window()
-    assert win._update_client.config.product == "싹싹매크로"
-    assert win._update_client.config.asset == "SsakSsakMacro.exe"
-    assert win._update_client.config.mode == "portable"
+    assert win._update.current == macro_app_version()
+    assert win._update.cache_dir == win._config_path / "updates" / "publisher"
+    assert not hasattr(win, "_update_client")
+
+
+def macro_app_version() -> str:
+    import app as macro_app
+    return macro_app.APP_VERSION
 
 
 def test_settings_folder_does_not_depend_on_install_location(monkeypatch, tmp_path):
