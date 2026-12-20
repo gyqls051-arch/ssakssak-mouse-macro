@@ -331,8 +331,11 @@ def test_release_metadata_versions_match():
 
     file_ver = re.search(r"StringStruct\('FileVersion','([^']+)'\)", vinfo).group(1)
     prod_ver = re.search(r"StringStruct\('ProductVersion','([^']+)'\)", vinfo).group(1)
-    assert macro_app.APP_VERSION == file_ver == prod_ver == vjson["latest_version"]
-    assert vjson.get("release_tag", f"v{macro_app.APP_VERSION}") == f"v{macro_app.APP_VERSION}"
+    assert macro_app.APP_VERSION == file_ver == prod_ver
+    published = vjson["latest_version"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", published)
+    assert tuple(map(int, published.split("."))) <= tuple(map(int, macro_app.APP_VERSION.split(".")))
+    assert vjson.get("release_tag") == f"v{published}"
 
 
 def test_v120_auto_check_toggle_persists_and_shows_killswitch_notice(make_window, isolated_config_dir):

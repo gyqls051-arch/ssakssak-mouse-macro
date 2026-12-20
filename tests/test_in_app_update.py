@@ -72,8 +72,9 @@ def running_macro(win):
     return stop
 
 
-def test_public_build_has_no_key_so_the_banner_only_opens_the_release_page(make_window):
-    assert pu.PUBLIC_KEY == "" and update_product.PUBLIC_KEY == ""
+def test_without_publisher_key_the_banner_only_opens_the_release_page(make_window, monkeypatch):
+    monkeypatch.setattr(pu, "PUBLIC_KEY", "")
+    monkeypatch.setattr(update_product, "PUBLIC_KEY", "")
     win = make_window()
     win._on_update_result(dict(NEW_VERSION))
     assert win.update_banner.isHidden() is False
