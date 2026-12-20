@@ -1597,7 +1597,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             if "시작 대기" in text:
                 title = text.split(" 뒤", 1)[0] + " 뒤 시작"
             else:
-                title = "클릭 중" if state == "clicking" else "클릭 대기" if state == "armed" else "시작하는 중"
+                title = "클릭 중" if state == "clicking" else "클릭 대기" if state == "armed" else "실행 중"
         elif state == "stopped":
             title = "오류" if "오류" in text or "실패" in text else "멈췄어요"
             detail = text if "(" in text else ""
@@ -2020,6 +2020,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.panic_bar.setVisible(running)
         self._update_sticky_bar_visibility()
         self._refresh_hero()
+        self.hero.updateGeometry()
 
     def _on_worker_finished(self, run_id=None):
         if run_id is not None and run_id != self._run_seq:
