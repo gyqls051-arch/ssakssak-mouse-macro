@@ -119,6 +119,7 @@ WINDOW_MIN_W, WINDOW_MIN_H = 420, 520
 WINDOW_DEFAULT_W, WINDOW_DEFAULT_H = 940, 780
 # 이 폭부터 설정과 기록을 나란히 두고, 아주 넓으면 내용 폭을 이만큼까지만 늘린다(논리 px).
 WIDE_LAYOUT_W, CONTENT_MAX_W = 820, 1200
+SIDE_SETTINGS_MIN_H = 780  # 이 높이부터는 멈춤·업데이트 설정을 오른쪽 빈 자리로 옮긴다
 LOG_LINES = 500
 # 작업 영역에서 제목 표시줄·테두리 몫으로 남겨 두는 크기(논리 px).
 WINDOW_FRAME_W, WINDOW_FRAME_H = 16, 40
@@ -1325,33 +1326,37 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.click_type.setMinimumWidth(156)
         layout.addLayout(self._field_row("클릭 종류", self.click_type))
 
-        # ===== 멈추는 방법 =====
-        layout.addSpacing(16)
-        layout.addWidget(plain_label("저절로 멈추기", "sectionTitle"))
+        # ===== 멈추는 방법과 업데이트 =====
+        # 넓고 높은 창에서는 오른쪽 빈 자리로 옮겨 스크롤 없이 다 보이게 한다 (_apply_responsive).
+        self.safety_panel = QWidget()
+        safety = self._safety_layout = QVBoxLayout(self.safety_panel)
+        safety.setContentsMargins(0, 0, 0, 0)
+        safety.setSpacing(4)
+        safety.addWidget(plain_label("저절로 멈추기", "sectionTitle"))
         self.corner_failsafe_cb = ToggleSwitch(
             "모서리 비상 정지", "실행 중 커서를 화면 네 모서리로 밀면 바로 멈춰요"
         )
         self.corner_failsafe_cb.setChecked(True)
-        layout.addWidget(self.corner_failsafe_cb)
-        layout.addWidget(rule_line())
+        safety.addWidget(self.corner_failsafe_cb)
+        safety.addWidget(rule_line())
         self.stop_on_move_cb = ToggleSwitch(
             "커서를 움직이면 정지",
             f"고정한 좌표에서 반복할 때 커서를 {CURSOR_MOVE_FAILSAFE_PX}px 이상 움직이면 바로 멈춰요",
         )
         self.stop_on_move_cb.setChecked(True)
-        layout.addWidget(self.stop_on_move_cb)
-
-        # ===== 업데이트 =====
-        layout.addSpacing(16)
+        safety.addWidget(self.stop_on_move_cb)
+        safety.addSpacing(10)
         version = plain_label(f"v{APP_VERSION}", "hint")
-        layout.addLayout(row_layout(plain_label("업데이트", "sectionTitle"), version))
+        safety.addLayout(row_layout(plain_label("업데이트", "sectionTitle"), version))
         self.auto_update_cb = ToggleSwitch("시작 시 업데이트 확인")
         self.auto_update_cb.setChecked(self._update_prefs.auto_check_enabled)
         self.auto_update_cb.setAccessibleDescription("꺼도 안전 확인을 위해 한 번 접속합니다")
-        layout.addWidget(self.auto_update_cb)
+        safety.addWidget(self.auto_update_cb)
         self.auto_update_note_lbl = plain_label("꺼도 안전 확인을 위해 한 번 접속합니다", "hint", wrap=True)
-        layout.addWidget(self.auto_update_note_lbl)
-        layout.addSpacing(16)
+        safety.addWidget(self.auto_update_note_lbl)
+        self._safety_index = layout.count()
+        layout.addWidget(self.safety_panel)
+        self._safety_in_side = False
         return scroll
 
     @staticmethod
@@ -1448,7 +1453,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
     def _build_side_panel(self) -> QWidget:
         """단축키 안내와 기록. 넓으면 오른쪽, 좁으면 설정 아래로 간다."""
         side = QWidget()
-        col = QVBoxLayout(side)
+        col = self._side_layout = QVBoxLayout(side)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(8)
 
@@ -1530,6 +1535,20 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         elif not wide:
             self.side_panel.setMinimumHeight(320)
         self.side_panel.layout().setContentsMargins(0, 18 if wide else 8, 0, 12 if wide else 0)
+        # 넓고 높으면 왼쪽 스크롤에 있던 멈춤·업데이트 설정을 오른쪽 빈 자리(로그 아래)로 옮긴다.
+        side_settings = wide and ch >= SIDE_SETTINGS_MIN_H
+        if side_settings != self._safety_in_side:
+            self._safety_in_side = side_settings
+            if side_settings:
+                self._page_layout.removeWidget(self.safety_panel)
+                self._side_layout.addWidget(self.safety_panel)
+            else:
+                self._side_layout.removeWidget(self.safety_panel)
+                self._page_layout.insertWidget(self._safety_index, self.safety_panel)
+            self.safety_panel.show()
+        self._safety_layout.setSpacing(2 if side_settings else 4)
+        self.auto_update_note_lbl.setVisible(not side_settings or cw >= 900)
+        self.log_box.setMinimumHeight(44 if side_settings else 60)
         # 스크롤 자리는 초점선과 막대 몫으로 왼쪽 6, 오른쪽 12를 안에 갖고 있다.
         self._body_row.setContentsMargins(side - 6, 0, side if wide else max(0, side - 12), 0)
         self._action_row.setContentsMargins(6, (4, 8, 12)[level], 22, (6, 10, 16)[level])
