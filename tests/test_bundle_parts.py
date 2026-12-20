@@ -13,6 +13,7 @@ BANNED = ["PySide6/Qt6VirtualKeyboard.dll", "PySide6/plugins/platforminputcontex
 NEEDED = ["PySide6/Qt6Core.dll", "PySide6/Qt6Gui.dll", "PySide6/Qt6Widgets.dll", "PySide6/Qt6Svg.dll",
           "PySide6/plugins/platforms/qwindows.dll"]
 TEXTS = [f"licenses/{name}" for name in check_bundle.LICENSES]
+SIGNATURE = ["cryptography/hazmat/bindings/_rust.pyd", "_cffi_backend.cp313-win_amd64.pyd"]
 
 
 def test_spec_drops_unused_qt_parts():
@@ -40,8 +41,10 @@ def test_spec_drops_unused_qt_parts():
 
 
 def test_built_exe_check_reports_banned_parts_and_missing_texts():
-    windows = [name.replace("/", "\\") for name in NEEDED + TEXTS]
+    windows = [name.replace("/", "\\") for name in NEEDED + TEXTS + SIGNATURE]
     assert check_bundle.problems(windows) == []
     for name in BANNED:
         assert check_bundle.problems(windows + [name]), name
-    assert check_bundle.problems(NEEDED + TEXTS[1:])
+    assert check_bundle.problems(NEEDED + TEXTS[1:] + SIGNATURE)
+    for missing in SIGNATURE:  # 서명 확인 부품이 하나라도 빠지면 막는다
+        assert check_bundle.problems([n for n in windows if n.replace("\\", "/") != missing]), missing
