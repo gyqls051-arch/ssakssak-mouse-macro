@@ -188,6 +188,24 @@ def test_running_header_matches_button_and_keeps_rows_in_place(show, qapp):
     assert top + win.click_type.height() <= view_h or top >= view_h
 
 
+def test_default_window_shows_all_settings_without_scrolling(show, qapp):
+    win = show((940, 780), 0)
+    assert win.scroll_area.verticalScrollBar().maximum() == 0
+    assert win._safety_in_side
+    assert win.safety_panel.parentWidget() is win.side_panel
+    for w in (win.click_type, win.corner_failsafe_cb, win.stop_on_move_cb, win.auto_update_cb):
+        assert w.isVisible()
+        assert w.visibleRegion().boundingRect() == w.rect(), w
+
+
+def test_small_window_returns_settings_to_the_scroll_page(show, qapp):
+    win = show((420, 520), 0)
+    assert not win._safety_in_side
+    assert win.safety_panel.parentWidget() is win.scroll_area.widget()
+    assert win.scroll_area.horizontalScrollBar().maximum() == 0
+    assert win.stop_btn.visibleRegion().boundingRect() == win.stop_btn.rect()
+
+
 def test_corner_stop_still_works_right_before_scheduled_click(show, monkeypatch):
     """정각 직전에는 글자만 안 바꾼다. 모서리 정지 검사는 쉬지 않는다."""
     win = show(mode=1)
