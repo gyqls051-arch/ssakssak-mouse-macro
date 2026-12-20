@@ -11,6 +11,7 @@ import html
 import json
 import sys
 import os
+import re
 import stat
 import tempfile
 import time
@@ -947,6 +948,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._last_update_info = {}
         self._current_manual_url = ""
         self._current_banner_version = ""
+        self._update_banner_stage = ""
         self._run_seq = 0
         self._hotkey_lock = threading.Lock()
         self._f9_pressed = False
@@ -2120,6 +2122,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if self._killswitch_active and not is_killswitch:
             # 사용 중지 안내는 어떤 업데이트 안내·오류로도 덮어쓰지 않는다.
             return
+        # 내려받기 %만 바뀐 것은 같은 안내다: 그때마다 화면을 위로 끌어올리지 않는다
+        stage = re.sub(r"\d+%", "", str(title))
+        new_stage = self.update_banner.isHidden() or stage != self._update_banner_stage
+        self._update_banner_stage = stage
+        had_focus = self.update_banner.isAncestorOf(self.focusWidget() or self)
         set_property(self.update_banner, "level", severity if severity in ("error", "warning", "info") else "warning")
         self.update_title_lbl.setText(str(title))
         reason_text = UPDATE_REASON_LABELS.get(reason, reason) if reason else ""
@@ -2147,6 +2154,14 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.update_skip_btn.setVisible(bool(allow_snooze and self._current_banner_version))
         self.update_suppress_row.setVisible(bool(allow_snooze))
         self.update_banner.show()
+        if had_focus and not self.update_banner.isAncestorOf(self.focusWidget() or self):
+            # 누른 단추가 사라지면 Qt 가 초점을 아래 설정으로 넘기며 화면도 따라 내린다: 초점을 안내 안에 남긴다
+            buttons = (self.update_cancel_btn, self.update_close_btn, self.update_apply_btn, self.update_open_btn)
+            keep = next((b for b in buttons if b.isVisibleTo(self.update_banner)), None)
+            if keep is not None:
+                keep.setFocus()
+        if new_stage:
+            self.scroll_area.verticalScrollBar().setValue(0)  # 안내가 바뀌면 제목부터 보이게
 
     # ─── Delay slider <-> spinbox sync ───
     def _on_slider(self, v):
