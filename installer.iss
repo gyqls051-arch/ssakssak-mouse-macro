@@ -28,7 +28,7 @@
   #define MyAppMutex "Local\SSAKSSAK_MACRO_SINGLE_INSTANCE_v1"
 #endif
 
-#define MyAppVersion "1.0.6"
+#define MyAppVersion "1.0.7"
 #define MyAppExeName "SsakSsakMacro.exe"
 ; 폴더형 빌드 결과(dist\SsakSsakMacro\). 빌드 점검용 파일 목록(keep-list.txt)도 그 안에 있다(tools\make_keep_list.py).
 #define MyDistDir "SsakSsakMacro"
