@@ -151,7 +151,7 @@ def test_installer_closes_only_the_exact_exe_gracefully_without_path_in_command(
     assert "Stop-Process" not in code and "-Force" not in code
     assert "CloseMainWindow()" in code and "WaitForExit(20000)" in code
     assert "Launched := RunCloseScript(AppDir, ResultCode);" in code
-    assert "if Launched and (ResultCode = 0) then" in code
+    assert re.search(r"if not \(Launched and \(ResultCode = 0\)\) then\s+begin\s+if Launched and \(ResultCode = 2\) then\s+Result := [^;]+;\s+Exit;\s+end;\s+end;\s+SnapshotUninstallRegistration;", code)
     assert "if Launched and (ResultCode = 2) then" in code
     assert "앱을 닫은 뒤 다시 설치해 주세요." in code
     assert "Flags: nowait postinstall skipifsilent" in _full_text()
