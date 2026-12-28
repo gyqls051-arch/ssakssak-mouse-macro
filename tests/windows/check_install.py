@@ -52,6 +52,9 @@ def install(setup: str, label: str):
     files = sum(p.is_file() for p in APP_DIR.rglob("*")) if APP_DIR.exists() else 0
     ok = code == 0 and EXE.exists() and bool(registered()) and MENU.exists()
     check(label, ok, f"종료 코드 {code}, 파일 {files}개, 등록 버전 {registered()!r}, 시작 메뉴 {MENU.exists()}")
+    built = Path(setup).parent / "SsakSsakMacro" / "SsakSsakMacro.exe"
+    if built.exists():
+        check(f"{label}: 이번에 만든 실행 파일로 바뀜", EXE.exists() and EXE.read_bytes() == built.read_bytes())
     if not ok and log.exists():
         print("\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]))
 

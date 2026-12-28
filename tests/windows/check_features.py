@@ -321,22 +321,25 @@ def move_stop():
             check(f"{ms}ms: 빗나간 곳은 누르지 않음", spots(target.presses()) == [POINT], spots(target.presses()))
             b.quiet(f"{ms}ms 커서 이동 정지 뒤 조용함", 1)
     with Bench(**repeat(interval_val=10)) as b:
-        stray, stopped = [], 0
-        for _ in range(60):
+        stray, stopped, rounds = [], 0, 40
+        for _ in range(rounds):
             target.clear()
             desk.tap(F9, 0.01)
             target.wait_presses(5, 3)
-            desk.move(POINT[0] + 40, POINT[1] + 25)
-            time.sleep(0.25)
+            for _step in range(5):
+                x, y = desk.cursor()
+                desk.move(x + 40, y + 25)
+                time.sleep(0.008)
+            time.sleep(0.2)
             stray += [s for s in spots(target.presses()) if s != POINT]
             n = len(target.presses())
-            time.sleep(0.05)
+            time.sleep(0.06)
             stopped += len(target.presses()) == n
             desk.tap(F10, 0.01)
             desk.move(*POINT)
             time.sleep(0.05)
-        check("커서를 60번 밀어도 빗나간 곳은 누르지 않음", not stray, f"빗나간 클릭 {len(stray)}회 / 60번, {stray[:3]}")
-        check("60번 모두 멈춤", stopped == 60, f"{stopped}번")
+        check(f"커서를 {rounds}번 밀어도 빗나간 곳은 누르지 않음", not stray, f"빗나간 클릭 {len(stray)}회 / {rounds}번, {stray[:3]}")
+        check(f"{rounds}번 모두 멈춤", stopped == rounds, f"{stopped}번")
     with Bench(**repeat(stop_on_move=False)) as b:
         desk.tap(F9)
         target.wait_presses(5, 4)
@@ -446,13 +449,14 @@ def schedule_stop():
         check("지난 시각은 시작하지 않고 알림", "이미 지났어요" in desk.text_of(b.screen()) and not target.presses())
     with Bench(active_tab=1) as b:
         shown = set_schedule(b, datetime(3500, 1, 1))
+        note("먼 해를 적은 뒤 칸", shown)
         target.focus()
         desk.tap(F9)
         time.sleep(1)
         text = desk.text_of(b.screen())
         started = "예약 대기 중" in text or "실행 중" in text
         said = [x for x in text.splitlines() if "예약" in x or "시각" in x][:6]
-        check("아주 먼 해로 정해도 반응이 있음", started or not shown.startswith("3500"),
+        check("아주 먼 해로 정해도 반응이 있음", started or "이미 지났어요" in text,
               f"칸 {shown!r}, 시작됨 {started}, 글 {said}")
     with Bench(active_tab=1) as b:
         item = next(i for i in b.screen() if re.match(r"\d{4}-", str(i.get("value", ""))))

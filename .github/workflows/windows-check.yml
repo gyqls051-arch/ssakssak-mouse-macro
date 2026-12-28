@@ -110,6 +110,22 @@ jobs:
           } else {
             python tests/windows/check_features.py "$env:LOCALAPPDATA/Programs/SsakSsakMacro/SsakSsakMacro.exe"
           }
+      - name: Portable zip starts and clicks
+        if: always() && matrix.which != 'published-source'
+        shell: pwsh
+        env:
+          CHECK_ONLY: 카운트다운
+        run: |
+          $zip = "$env:RUNNER_TEMP/Portable.zip"
+          if ('${{ matrix.which }}' -eq 'published') {
+            Invoke-WebRequest 'https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest/download/SsakSsakMacro-Portable.zip' -OutFile $zip
+          } else {
+            Compress-Archive -Path 'dist/SsakSsakMacro/*' -DestinationPath $zip
+          }
+          $folder = "$env:RUNNER_TEMP/무설치 폴더"
+          Expand-Archive $zip $folder
+          "{0:N1} MB, {1} files" -f ((Get-Item $zip).Length / 1MB), (Get-ChildItem $folder -Recurse -File).Count
+          python tests/windows/check_features.py "$folder/SsakSsakMacro.exe"
       - name: Stop anything left
         if: always()
         shell: pwsh
