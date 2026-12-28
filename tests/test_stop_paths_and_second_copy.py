@@ -1,9 +1,11 @@
 """멈출 길이 사라지는 경우, 화면 밖 고정 좌표, 관리자 권한으로 켠 창과 겹친 실행의 회귀 시험 (가짜 마우스만 사용)."""
 import time
+from types import SimpleNamespace
 
 import pytest
 
 import app as macro_app
+import single_instance
 
 SCREEN = [(0, 0, 1920, 1080)]
 
@@ -86,3 +88,18 @@ def test_start_is_refused_when_the_fixed_point_is_on_a_removed_monitor(make_wind
     assert "화면 밖" in win.feedback_title_lbl.text()
     assert len(alerts) == (1 if mode == 1 else 0)
     assert win.locked_coords == (-900, 400)  # 모니터를 다시 꽂으면 그대로 쓸 수 있다
+
+
+@pytest.mark.parametrize("err, blocked", [(5, True), (183, True), (8, False)])
+def test_second_copy_is_blocked_even_when_the_first_runs_as_administrator(qapp, monkeypatch, err, blocked):
+    """관리자 권한으로 켠 창의 뮤텍스는 열 수 없어 핸들 없이 ERROR_ACCESS_DENIED(5)만 돌아온다."""
+    handle = 1 if err == single_instance.ERROR_ALREADY_EXISTS else None
+    kernel32 = SimpleNamespace(CreateMutexW=lambda *_a: handle, CloseHandle=lambda _h: 1)
+    monkeypatch.setattr(single_instance, "IS_WINDOWS", True)
+    monkeypatch.setattr(single_instance, "_kernel32", kernel32)
+    monkeypatch.setattr(single_instance, "ctypes", SimpleNamespace(get_last_error=lambda: err), raising=False)
+    server = single_instance.InstanceServer(lambda _m: None, server_name=f"ssak_macro_admin_{time.time_ns()}")
+    try:
+        assert server.already_locked is blocked
+    finally:
+        server.close()
