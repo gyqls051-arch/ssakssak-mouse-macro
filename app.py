@@ -3114,7 +3114,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             self.mouse.position = (x, y)
             return True
 
-    def _press_and_release(self, button, count: int, is_late=None) -> str:
+    def _press_and_release(self, button, count: int, is_late=None, at: tuple[int, int] | None = None) -> str:
         first_press = None
         with self.mouse:
             for _ in range(count):
@@ -3126,6 +3126,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                         if first_press is None:
                             if is_late is not None and is_late():
                                 return "late"
+                            if at is not None:
+                                # 앞선 검사 뒤에 사용자가 커서를 밀었으면 그 자리를 누르지 않는다.
+                                cursor = self._read_cursor()
+                                if cursor is None or is_cursor_moved_away(*cursor, *at):
+                                    return "moved"
                             first_press = _steady_now()
                         elif _steady_now() - first_press > CLICK_LATE_TOLERANCE_S:
                             return "late"
@@ -3186,12 +3191,12 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                 x, y, cursor_placed=True, corner_failsafe=corner_failsafe, is_late=is_late
             )
             if not reason:
-                reason = self._press_and_release(button, count, is_late)
+                reason = self._press_and_release(button, count, is_late, (x, y) if fixed else None)
                 if reason == "clicked":
                     cursor = self._read_cursor()
                     where = f"({cursor[0]}, {cursor[1]}) " if cursor is not None else ""
                     self._safe_emit(self.bridge.click_done_signal, f"[딸깍] {where}클릭 완료")
-                return reason
+                    return reason
             if reason != "moved":
                 break
         return reason

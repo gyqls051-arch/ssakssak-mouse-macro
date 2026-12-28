@@ -103,3 +103,22 @@ def test_second_copy_is_blocked_even_when_the_first_runs_as_administrator(qapp, 
         assert server.already_locked is blocked
     finally:
         server.close()
+
+
+def test_cursor_pushed_after_the_last_check_is_not_clicked_there(make_window, monkeypatch):
+    """마지막 창 검사와 누름 사이에 커서를 밀면 그 자리를 누르지 않고, 고정 좌표로 다시 맞춰 한 번만 누른다."""
+    win = make_window()
+    monkeypatch.setattr(win, "_get_screen_geometries", lambda: list(SCREEN))
+    checks = []
+
+    def own_window(x, y):
+        checks.append((x, y))
+        if len(checks) == 3:  # 옮기기 전 1번 + 옮긴 뒤 2번. 검사가 끝난 바로 그때 커서를 민다.
+            win.mouse.position = (1000, 565)
+        return False
+
+    monkeypatch.setattr(win, "_is_own_window_at", own_window)
+    win.macro_stop.clear()
+
+    assert win._perform_click("왼쪽 클릭", 960, 540) == "clicked"
+    assert [c[2] for c in win.mouse.clicks] == [(960, 540)]
