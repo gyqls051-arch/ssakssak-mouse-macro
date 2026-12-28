@@ -1,0 +1,55 @@
+name: Windows check
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  tests:
+    name: Test suite on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up verified Windows Python
+        shell: pwsh
+        run: |
+          $pin = Get-Content tools/release-python.json -Raw | ConvertFrom-Json
+          $archive = Join-Path $env:RUNNER_TEMP 'ssak-macro-python.tar.gz'
+          $install = Join-Path $env:RUNNER_TEMP 'ssak-macro-python'
+          Invoke-WebRequest -Uri $pin.source -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pin.sha256) {
+            throw 'Python runtime SHA-256 mismatch'
+          }
+          New-Item -ItemType Directory -Path $install | Out-Null
+          tar.exe -xzf $archive -C $install
+          if ($LASTEXITCODE -ne 0) { throw 'Python runtime extraction failed' }
+          $pythonDir = Join-Path $install 'python'
+          $python = Join-Path $pythonDir 'python.exe'
+          $version = & $python -c 'import platform, ssl; print(platform.python_version())'
+          if ($LASTEXITCODE -ne 0 -or $version -cne $pin.version) { throw 'Unexpected Python runtime version' }
+          $actualLicense = Get-FileHash (Join-Path $pythonDir 'LICENSE.txt') -Algorithm SHA256
+          $bundledLicense = Get-FileHash 'licenses/PYTHON-RUNTIME-DISTRIBUTION.txt' -Algorithm SHA256
+          if ($actualLicense.Hash -cne $bundledLicense.Hash) { throw 'Python runtime license mismatch' }
+          $pythonDir | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Install pinned build and test dependencies
+        run: python -m pip install -r requirements-build.txt
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -rfE --tb=short -o cache_dir="${{ runner.temp }}/pytest_macro"
