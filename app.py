@@ -436,7 +436,8 @@ def prevent_sleep():
     elif IS_MACOS:
         if _caffeinate_proc is None or _caffeinate_proc.poll() is not None:
             # -d 디스플레이, -i 유휴, -m 디스크, -s 시스템(AC 전원) 절전 방지
-            _caffeinate_proc = subprocess.Popen(["/usr/bin/caffeinate", "-dims"])
+            # -w: 앱이 강제 종료되어도 caffeinate 가 남아 절전을 계속 막지 않게 한다.
+            _caffeinate_proc = subprocess.Popen(["/usr/bin/caffeinate", "-dims", "-w", str(os.getpid())])
 
 def allow_sleep():
     """절전 방지 해제"""
