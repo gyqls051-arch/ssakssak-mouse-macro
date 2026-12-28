@@ -3159,8 +3159,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         corner_failsafe: bool = False,
         is_late=None,
         pre_positioned: bool = False,
+        anchored: bool = False,
     ) -> str:
-        """안전 검사를 통과했을 때만 누른다. 눌렀으면 "clicked", 아니면 누르지 않은 이유를 반환한다."""
+        """안전 검사를 통과했을 때만 누른다. 눌렀으면 "clicked", 아니면 누르지 않은 이유를 반환한다.
+
+        anchored면 커서가 이미 고정 좌표에 있어야 한다. 벗어나 있으면 사용자가 민 것이므로 끌어오지 않고 "moved"를 반환한다."""
         button, count = Button.left, 1
         if "더블" in click_type_str or "Double" in click_type_str:
             count = 2
@@ -3178,6 +3181,10 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     )
                     if reason:
                         return reason
+                if anchored:
+                    cursor = self._read_cursor()
+                    if cursor is not None and is_cursor_moved_away(*cursor, x, y):
+                        return "moved"
                 if not self._move_cursor(x, y):
                     return "stopped"
                 if not pre_positioned:
@@ -3199,7 +3206,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     where = f"({cursor[0]}, {cursor[1]}) " if cursor is not None else ""
                     self._safe_emit(self.bridge.click_done_signal, f"[딸깍] {where}클릭 완료")
                     return reason
-            if reason != "moved":
+            if reason != "moved" or anchored:
                 break
         return reason
 
@@ -3766,6 +3773,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     ty,
                     corner_failsafe=corner_failsafe,
                     is_late=lambda limit=late_after: _steady_now() > limit,
+                    anchored=has_locked_anchor and (stop_on_move or self._hotkeys_down()),
                 )
                 if outcome == "own_window":
                     now_mono = time.monotonic()
@@ -3785,7 +3793,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     if self.macro_stop.wait(0.05):
                         return
                     continue
-                if outcome == "moved" and not stop_on_move and not self._hotkeys_down():
+                if outcome == "moved" and has_locked_anchor and self._check_cursor_move_failsafe(stop_on_move, tx, ty):
+                    # 누르기 직전(좌표를 맞추는 사이)에 민 것도 놓치지 않고 멈춘다.
+                    logging.info(f'반복 클릭 커서 이동 비상 정지 ({clicks}회 완료)')
+                    return
+                if outcome == "moved" and (has_locked_anchor or not (stop_on_move or self._hotkeys_down())):
                     # 커서 이동 중지를 끈 경우: 빗나간 위치는 누르지 않고 다음 차례에 다시 맞춘다.
                     # 주기를 새로 잡지 않으면 5초 넘게 움직일 때 '늦은 클릭'으로 보고 멈춰 버린다.
                     next_click_at = _steady_now()

@@ -122,3 +122,25 @@ def test_cursor_pushed_after_the_last_check_is_not_clicked_there(make_window, mo
 
     assert win._perform_click("왼쪽 클릭", 960, 540) == "clicked"
     assert [c[2] for c in win.mouse.clicks] == [(960, 540)]
+
+
+@pytest.mark.parametrize("push_at", [4, 6])  # 두 번째 클릭에서 커서를 옮기기 전(4)과 누르기 직전(6)
+def test_push_while_the_next_click_is_being_prepared_stops_the_repeat(make_window, monkeypatch, push_at):
+    """클릭을 준비하는 사이에 민 커서를 고정 좌표로 끌어와 계속하지 않고 바로 멈춘다."""
+    win = make_window()
+    monkeypatch.setattr(win, "_get_screen_geometries", lambda: list(SCREEN))
+    checks = []
+
+    def own_window(x, y):
+        checks.append((x, y))
+        if len(checks) == push_at:
+            win.mouse.position = (1000, 565)
+        return False
+
+    monkeypatch.setattr(win, "_is_own_window_at", own_window)
+
+    win._worker_interval(20, 5, "왼쪽 클릭", 960, 540, False, tuple(SCREEN), stop_on_move=True)
+
+    assert [c[2] for c in win.mouse.clicks] == [(960, 540)]
+    assert win.macro_stop.is_set()
+    assert win.mouse.position == (1000, 565)
