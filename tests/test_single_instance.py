@@ -6,6 +6,8 @@ import uuid
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 import single_instance
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -159,9 +161,9 @@ def test_duplicate_instance_server_prevented_on_windows(qapp):
         s3.close()
 
 
-def test_minor3_main_checks_mutex_before_window_and_warns_when_unresponsive(qapp, monkeypatch):
+@pytest.mark.parametrize("as_admin", [False, True])
+def test_minor3_main_checks_mutex_before_window_and_warns_when_unresponsive(qapp, monkeypatch, as_admin):
     """기존 창이 응답하지 않아 already_running()=False지만 뮤텍스 선점 시 MacroWindow 생성 전 안내 후 종료한다."""
-    import pytest
     import app as macro_app
 
     class LockedServer:
@@ -170,6 +172,7 @@ def test_minor3_main_checks_mutex_before_window_and_warns_when_unresponsive(qapp
             self.parent = parent
             self.is_listening = False
             self.already_locked = True
+            self.locked_by_admin = as_admin
             self.closed = False
 
         def close(self):
@@ -211,5 +214,7 @@ def test_minor3_main_checks_mutex_before_window_and_warns_when_unresponsive(qapp
     assert exc_info.value.code == 0
     window_ctor.assert_not_called()
     assert len(msg_calls) == 1
-    assert "응답하지" in msg_calls[0][1]
+    # 관리자 권한으로 켠 창은 멀쩡해도 답을 받을 수 없으므로 응답하지 않는다고 하지 않는다.
+    assert ("응답하지" in msg_calls[0][1]) is not as_admin
+    assert ("관리자 권한으로 실행 중" in msg_calls[0][1]) is as_admin
     assert msg_calls[0][2] == macro_app.Qt.PlainText

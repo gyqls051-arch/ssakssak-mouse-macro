@@ -123,6 +123,7 @@ def test_second_copy_is_blocked_even_when_the_first_runs_as_administrator(qapp, 
     server = single_instance.InstanceServer(lambda _m: None, server_name=f"ssak_macro_admin_{time.time_ns()}")
     try:
         assert server.already_locked is blocked
+        assert server.locked_by_admin is (err == single_instance.ERROR_ACCESS_DENIED)
     finally:
         server.close()
 

@@ -3934,12 +3934,15 @@ def main():
             if already_running(retries=1):
                 logging.info('동시 실행 감지로 기존 인스턴스를 활성화하고 종료합니다.')
             else:
-                logging.warning('기존 인스턴스가 응답하지 않아 안내 후 종료합니다.')
+                as_admin = getattr(instance_server, "locked_by_admin", False)
+                if not as_admin:
+                    logging.warning('기존 인스턴스가 응답하지 않아 안내 후 종료합니다.')
                 box = MessageBox()
                 box.setIcon(MessageBox.Information)
                 box.setWindowTitle(APP_NAME)
                 box.setTextFormat(Qt.PlainText)
                 box.setText(
+                    "싹싹매크로가 이미 관리자 권한으로 실행 중이에요." if as_admin else
                     "싹싹매크로가 이미 실행 중이지만 응답하지 않고 있어요.\n"
                     "기존 창을 닫거나 작업 관리자에서 종료한 뒤 다시 실행해 주세요."
                 )
