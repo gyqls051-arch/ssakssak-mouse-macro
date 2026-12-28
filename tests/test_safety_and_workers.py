@@ -240,7 +240,7 @@ def test_sleep_prevention_and_release_mocked_windows_and_macos(monkeypatch):
     monkeypatch.setattr(macro_app.subprocess, "Popen", fake_popen)
 
     macro_app.prevent_sleep()
-    fake_popen.assert_called_once_with(["/usr/bin/caffeinate", "-dims"])
+    fake_popen.assert_called_once_with(["/usr/bin/caffeinate", "-dims", "-w", str(macro_app.os.getpid())])
     macro_app.allow_sleep()
     fake_proc.terminate.assert_called_once()
     assert macro_app._caffeinate_proc is None

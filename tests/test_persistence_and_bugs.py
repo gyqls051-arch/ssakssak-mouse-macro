@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QDateTime, QPoint, QPointF, QTime, Qt
+from PySide6.QtCore import QCoreApplication, QDate, QDateTime, QPoint, QPointF, QTime, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication
 
@@ -396,3 +396,13 @@ def test_bug_4_4_button_start_delay_cancels_immediately_before_first_click(
 
     assert len(mouse.clicks) == 0
     assert win._is_macro_running() is False
+
+
+@pytest.mark.parametrize("year,kept", [(1960, 2000), (3500, 2999)])
+def test_schedule_year_stays_where_windows_can_start_it(make_window, year, kept):
+    """Windows가 시각으로 바꾸지 못하는 해를 고르면 시작 단추가 아무 말 없이 멈춰 있었다."""
+    win = make_window()
+    win.schedule_dt.setDateTime(QDateTime(QDate(year, 1, 1), QTime(0, 0)))
+    picked = win.schedule_dt.dateTime().toPython()
+    assert picked.year == kept
+    picked.timestamp()

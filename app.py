@@ -11,9 +11,9 @@ import html
 import json
 import sys
 import os
+import secrets
 import re
 import stat
-import tempfile
 import time
 import logging
 import threading
@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QRadioButton, QTextEdit, QDateTimeEdit,
     QFrame, QSlider, QScrollArea, QSizePolicy, QSpacerItem
 )
-from PySide6.QtCore import Qt, QEvent, QTimer, Signal, QObject, QDateTime, QTime, QRect, QRectF, QUrl
+from PySide6.QtCore import Qt, QEvent, QTimer, Signal, QObject, QDate, QDateTime, QTime, QRect, QRectF, QUrl
 from PySide6.QtGui import (
     QColor, QPainter, QPainterPath, QPixmap, QDesktopServices, QGuiApplication
 )
@@ -436,7 +436,8 @@ def prevent_sleep():
     elif IS_MACOS:
         if _caffeinate_proc is None or _caffeinate_proc.poll() is not None:
             # -d 디스플레이, -i 유휴, -m 디스크, -s 시스템(AC 전원) 절전 방지
-            _caffeinate_proc = subprocess.Popen(["/usr/bin/caffeinate", "-dims"])
+            # -w: 앱이 강제 종료되어도 caffeinate 가 남아 절전을 계속 막지 않게 한다.
+            _caffeinate_proc = subprocess.Popen(["/usr/bin/caffeinate", "-dims", "-w", str(os.getpid())])
 
 def allow_sleep():
     """절전 방지 해제"""
@@ -476,9 +477,12 @@ def _log_dir():
 def setup_logging():
     log_dir = _log_dir()
     log_path = os.path.join(log_dir, 'macro_log.txt')
-    handler = RotatingFileHandler(
-        log_path, maxBytes=512 * 1024, backupCount=3, encoding='utf-8'
-    )
+    try:
+        handler = RotatingFileHandler(
+            log_path, maxBytes=512 * 1024, backupCount=3, encoding='utf-8'
+        )
+    except OSError:
+        handler = logging.NullHandler()  # 기록할 수 없는 폴더여도 앱은 켜져야 한다
     handler.setFormatter(logging.Formatter(
         '%(asctime)s [%(levelname)s] %(message)s', datefmt='%Y-%m-%d %H:%M:%S'
     ))
@@ -656,19 +660,40 @@ def load_macro_settings(path: str | os.PathLike[str]) -> tuple[dict, bool]:
         return default_macro_settings(), True
 
 
-def save_macro_settings(path: str | os.PathLike[str], data: dict) -> dict:
-    """설정을 임시 파일 + os.replace로 원자적 저장한다."""
+def _create_temp_file(folder: Path, prefix: str) -> tuple[int, str]:
+    """folder에 새 임시 파일을 만든다. 만들 수 없는 폴더면 바로 OSError.
+
+    tempfile.mkstemp는 Windows에서 쓰기 거부를 이름 충돌로 보고 거의 끝없이 다시 시도해 앱이 멈춘다.
+    """
+    for _ in range(10):
+        name = os.path.join(folder, f"{prefix}{secrets.token_hex(8)}.tmp")
+        try:
+            return os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), name
+        except FileExistsError:
+            continue
+    raise FileExistsError("임시 파일 이름을 정하지 못했습니다.")
+
+
+def _check_can_save(folder: Path) -> None:
+    """folder에 파일을 만들 수 없으면 OSError. ssak_update의 저장이 mkstemp에서 멈추지 않게 먼저 부른다."""
+    _check_plain_settings_path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, name = _create_temp_file(folder, ".probe.")
+    os.close(fd)
+    os.unlink(name)
+
+
+def save_macro_settings(path: str | os.PathLike[str], data: dict, *, keep_previous: bool = False) -> dict:
+    """설정을 임시 파일 + os.replace로 원자적 저장한다.
+
+    keep_previous면 읽지 못한 기존 파일을 덮어쓰지 않고 .bak으로 옮겨 둔다. 옮기지 못하면 저장하지 않는다."""
     normalized = normalize_macro_settings(data)
     target = Path(path)
     _check_plain_settings_path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     _check_plain_settings_path(target)
     payload = json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-        dir=str(target.parent),
-    )
+    fd, tmp_name = _create_temp_file(target.parent, f".{target.name}.")
     f = None
     try:
         f = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
@@ -677,6 +702,11 @@ def save_macro_settings(path: str | os.PathLike[str], data: dict) -> dict:
             f.flush()
             os.fsync(f.fileno())
         _check_plain_settings_path(target)
+        if keep_previous:
+            try:
+                os.replace(target, target.with_name(target.name + ".bak"))
+            except FileNotFoundError:
+                pass
         os.replace(tmp_name, target)
     except BaseException:
         if f is None:
@@ -932,6 +962,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._update_prefs_path = self._config_path / "update_prefs.json"
         self._update_prefs = load_alert_prefs(self._update_prefs_path)
         self._loading_settings = False
+        self._keep_unread_settings = False  # 읽지 못한 설정 파일은 다음 저장 때 .bak으로 남긴다
         self._settings_save_failure_reported = False
         self._saved_window_geometry: dict | None = None
 
@@ -1417,6 +1448,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         col.addWidget(plain_label("클릭할 시각", "fieldLabel"))
         self.schedule_dt = QDateTimeEdit()
         self.schedule_dt.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+        # Windows 는 1970년 전과 3000년 뒤를 시각으로 바꾸지 못해, 시작을 눌러도 아무 반응이 없게 된다.
+        self.schedule_dt.setDateRange(QDate(2000, 1, 1), QDate(2999, 12, 31))
         self.schedule_dt.setDateTime(_whole_second_qdatetime(QDateTime.currentDateTime().addSecs(60)))
         self.schedule_dt.setCalendarPopup(True)
         self.schedule_ms = QSpinBox(); self.schedule_ms.setRange(0, 999); self.schedule_ms.setSuffix(" ms")
@@ -1427,7 +1460,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.live_clock_label = plain_label(name="clockBox")
         col.addWidget(self.live_clock_label)
         col.addWidget(plain_label(
-            "정해 둔 시각에 정확히 한 번 클릭해요. 정시에 열리는 신청·등록 페이지에 좋아요.", "paneDesc", wrap=True
+            "정해 둔 시각에 정확히 한 번 클릭해요. 정시에 열리는 신청·등록 페이지에 좋아요. "
+            "이 PC의 시계가 기준이라 사이트 시각과 다를 수 있으니 시계를 먼저 맞춰 주세요.", "paneDesc", wrap=True
         ))
         return pane
 
@@ -1450,7 +1484,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.radio_infinite.toggled.connect(lambda c: self.click_count.setEnabled(not c))
         col.addLayout(self._field_row("클릭 횟수", self.radio_infinite, self.radio_finite, self.click_count, spacing=6))
         col.addWidget(plain_label(
-            f"간격은 {MIN_INTERVAL_MS}ms부터. 무한 반복도 {MAX_RUNTIME_SECONDS // 60}분이나 "
+            f"간격은 {MIN_INTERVAL_MS}ms부터. 횟수와 상관없이 {MAX_RUNTIME_SECONDS // 60}분이나 "
             f"{MAX_TOTAL_CLICKS:,}회에서 멈춰요.", "paneDesc", wrap=True
         ))
         return pane
@@ -1761,6 +1795,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
 
     def _load_and_apply_settings(self):
         settings, recovered = load_macro_settings(self._settings_path)
+        self._keep_unread_settings = recovered
         self._loading_settings = True
         offscreen_coord: tuple[int, int] | None = None
         try:
@@ -1806,11 +1841,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             self._loading_settings = False
 
         if recovered:
-            self._append_log("[설정] 설정 파일이 손상되어 기본값으로 복구했어요.", "warning")
+            self._append_log("[설정] 설정 파일을 읽지 못해 기본값으로 복구했어요. 원래 파일은 settings.json.bak으로 남겨요.", "warning")
             self._show_feedback(
                 "warning",
                 "설정 파일을 기본값으로 복구했어요",
-                "저장된 설정 파일을 읽을 수 없어 안전한 기본값으로 시작했어요.",
+                "저장된 설정 파일을 읽을 수 없어 안전한 기본값으로 시작했어요. 원래 파일은 settings.json.bak으로 남겨요.",
             )
         elif offscreen_coord is not None:
             ox, oy = offscreen_coord
@@ -1852,7 +1887,9 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             saved = save_macro_settings(
                 self._settings_path,
                 self._collect_settings_dict(include_geometry=include_geometry),
+                keep_previous=self._keep_unread_settings,
             )
+            self._keep_unread_settings = False
             self._settings_save_failure_reported = False
             if saved.get("window_geometry"):
                 self._saved_window_geometry = saved["window_geometry"]
@@ -2253,6 +2290,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if self._loading_settings:
             return
         try:
+            _check_can_save(self._config_path)
             self._update_prefs = set_auto_check_enabled(self._update_prefs_path, bool(checked))
         except OSError as exc:
             self._update_prefs.auto_check_enabled = bool(checked)
@@ -2266,6 +2304,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             return
         self.update_banner.hide()
         try:
+            _check_can_save(self._config_path)
             self._update_prefs = snooze_update_alerts(self._update_prefs_path, days=SNOOZE_DAYS)
         except OSError as exc:
             self._update_prefs.snooze_until = time.time() + SNOOZE_DAYS * 86400.0
@@ -2281,6 +2320,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if not version:
             return
         try:
+            _check_can_save(self._config_path)
             self._update_prefs = skip_update_version(self._update_prefs_path, version)
         except OSError as exc:
             self._update_prefs.skipped_version = version
@@ -2361,7 +2401,12 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if self._loading_settings:
             return False
         try:
-            save_macro_settings(self._settings_path, self._collect_settings_dict(include_geometry=True))
+            save_macro_settings(
+                self._settings_path,
+                self._collect_settings_dict(include_geometry=True),
+                keep_previous=self._keep_unread_settings,
+            )
+            self._keep_unread_settings = False
         except OSError as exc:
             logging.warning(f"업데이트 전 설정 저장 실패: {exc}")
             return False
@@ -2657,6 +2702,10 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
 
     # ─── Coordinate Locking ───
     def _on_coord_locked(self, x, y):
+        if self._run_in_progress():
+            # 실행 중인 작업은 시작할 때의 좌표를 누른다. 화면만 새 좌표로 바뀌지 않게 한다.
+            self._append_log("[알림] 실행 중이라 좌표를 바꾸지 않았어요. 멈춘 뒤 F8을 다시 눌러 주세요.", "warning")
+            return
         self._apply_locked_coord_ui(x, y)
         self.use_locked_cb.setChecked(True)
         self.use_locked_cb.update()
@@ -2710,6 +2759,10 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._press_lock.release()
         return True
 
+    def _run_in_progress(self) -> bool:
+        """정지 요청 없이 실행(예약 대기 포함) 중인지. pynput 스레드에서도 부른다."""
+        return self._is_macro_running() and not self.macro_stop.is_set()
+
     def _handle_hotkey_press(self, key):
         """pynput 백그라운드 스레드에서 호출되는 전역 단축키 콜백.
 
@@ -2721,13 +2774,19 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             if key == keyboard.Key.f8:
                 pos = self.mouse.position
                 self._safe_emit(self.bridge.coord_locked_signal, int(pos[0]), int(pos[1]))
-                self._safe_emit(self.bridge.log_signal, "[HOTKEY] F8: 좌표 고정됨", "system")
+                if not self._run_in_progress():
+                    self._safe_emit(self.bridge.log_signal, "[HOTKEY] F8: 좌표 고정됨", "system")
             elif key == keyboard.Key.f9:
                 with self._hotkey_lock:
                     if self._f9_pressed or self._shutting_down:
                         return
                     self._f9_pressed = True
                     req_stop_seq = self._stop_seq
+                if self._run_in_progress():
+                    self._safe_emit(
+                        self.bridge.log_signal, "[알림] 이미 실행 중이라 F9를 무시했어요. 멈추려면 F10을 눌러 주세요.", "warning"
+                    )
+                    return
                 self._safe_emit(self.bridge.log_signal, "[HOTKEY] F9: 매크로 시작", "system")
                 self._safe_emit(self.bridge.hotkey_start_signal, req_stop_seq)
             elif key == keyboard.Key.f10:
@@ -2750,6 +2809,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         with self._hotkey_lock:
             if req_stop_seq != self._stop_seq:
                 return False
+        if self._run_in_progress():
+            return False
         return self._on_start(expected_stop_seq=req_stop_seq)
 
     def _on_hotkey_stop(self):
@@ -2900,13 +2961,18 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             return True
         return False
 
+    def _hotkeys_down(self) -> bool:
+        """F10 정지를 쓸 수 없는 상태인지 (시작 전이든 실행 중에 끊겼든)."""
+        return self._hotkeys_enabled and not self._hotkey_available
+
     def _check_cursor_move_failsafe(
         self,
         stop_on_move: bool,
         anchor_x: int | None,
         anchor_y: int | None,
     ) -> bool:
-        if not stop_on_move or anchor_x is None or anchor_y is None:
+        # F10이 끊기면 커서가 계속 고정 좌표로 끌려가 정지 단추에도 모서리에도 닿지 못하므로, 설정을 꺼 두었어도 멈춘다.
+        if not (stop_on_move or self._hotkeys_down()) or anchor_x is None or anchor_y is None:
             return False
         try:
             pos = self.mouse.position
@@ -3050,7 +3116,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             self.mouse.position = (x, y)
             return True
 
-    def _press_and_release(self, button, count: int, is_late=None) -> str:
+    def _press_and_release(self, button, count: int, is_late=None, at: tuple[int, int] | None = None) -> str:
         first_press = None
         with self.mouse:
             for _ in range(count):
@@ -3062,6 +3128,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                         if first_press is None:
                             if is_late is not None and is_late():
                                 return "late"
+                            if at is not None:
+                                # 앞선 검사 뒤에 사용자가 커서를 밀었으면 그 자리를 누르지 않는다.
+                                cursor = self._read_cursor()
+                                if cursor is None or is_cursor_moved_away(*cursor, *at):
+                                    return "moved"
                             first_press = _steady_now()
                         elif _steady_now() - first_press > CLICK_LATE_TOLERANCE_S:
                             return "late"
@@ -3088,8 +3159,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         corner_failsafe: bool = False,
         is_late=None,
         pre_positioned: bool = False,
+        anchored: bool = False,
     ) -> str:
-        """안전 검사를 통과했을 때만 누른다. 눌렀으면 "clicked", 아니면 누르지 않은 이유를 반환한다."""
+        """안전 검사를 통과했을 때만 누른다. 눌렀으면 "clicked", 아니면 누르지 않은 이유를 반환한다.
+
+        anchored면 커서가 이미 고정 좌표에 있어야 한다. 벗어나 있으면 사용자가 민 것이므로 끌어오지 않고 "moved"를 반환한다."""
         button, count = Button.left, 1
         if "더블" in click_type_str or "Double" in click_type_str:
             count = 2
@@ -3107,6 +3181,10 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     )
                     if reason:
                         return reason
+                if anchored:
+                    cursor = self._read_cursor()
+                    if cursor is not None and is_cursor_moved_away(*cursor, x, y):
+                        return "moved"
                 if not self._move_cursor(x, y):
                     return "stopped"
                 if not pre_positioned:
@@ -3122,13 +3200,13 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                 x, y, cursor_placed=True, corner_failsafe=corner_failsafe, is_late=is_late
             )
             if not reason:
-                reason = self._press_and_release(button, count, is_late)
+                reason = self._press_and_release(button, count, is_late, (x, y) if fixed else None)
                 if reason == "clicked":
                     cursor = self._read_cursor()
                     where = f"({cursor[0]}, {cursor[1]}) " if cursor is not None else ""
                     self._safe_emit(self.bridge.click_done_signal, f"[딸깍] {where}클릭 완료")
-                return reason
-            if reason != "moved":
+                    return reason
+            if reason != "moved" or anchored:
                 break
         return reason
 
@@ -3238,6 +3316,18 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             )
             return False
 
+        if tx is not None and not is_point_in_geometries(tx, ty, screen_rects):
+            # 그대로 시작하면 예약을 다 기다린 뒤에야 누르지 못했다고 알리게 된다.
+            self._append_log(f"[ERROR] 고정 좌표({tx}, {ty})가 현재 모니터 범위 밖이에요. F8로 다시 지정해 주세요.", "error")
+            self._show_feedback(
+                "error",
+                "고정 좌표가 현재 화면 밖이에요",
+                "좌표를 고정한 모니터가 빠졌거나 배치가 바뀌었어요. 모니터를 다시 연결하거나 F8 키로 좌표를 다시 고정해 주세요.",
+            )
+            if self.tabs.currentIndex() == 1:
+                self._alert_window()  # 다른 창을 보며 F9 로 시작했을 수 있다
+            return False
+
         if corner_failsafe and tx is not None and ty is not None:
             if is_cursor_in_failsafe_corner(tx, ty, screen_rects):
                 self._append_log(
@@ -3328,6 +3418,28 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._run_started_ts = time.time()
         self._run_target_ts = target_ts if tab_idx == 1 else 0.0
         self._set_running_ui(True)
+        notices = []
+        if tab_idx == 2 and tx is not None and not stop_on_move and self._hotkeys_down():
+            self._append_log("[알림] F10을 쓸 수 없어 이번 실행은 커서를 크게 움직이면 멈춰요.", "warning")
+            notices.append((
+                "이번 실행은 커서를 크게 움직이면 멈춰요",
+                "단축키 F10을 쓸 수 없고 커서가 고정 좌표로 계속 돌아가서, 멈출 수 있도록 커서 이동 정지를 켰어요.",
+            ))
+        if tab_idx == 2 and max_clicks != -1 and (max_clicks - 1) * interval_ms >= MAX_RUNTIME_SECONDS * 1000:
+            limit_min = MAX_RUNTIME_SECONDS // 60
+            reachable = -(-MAX_RUNTIME_SECONDS * 1000 // interval_ms)
+            self._append_log(
+                f"[알림] 최대 실행시간이 {limit_min}분이라 {max_clicks}회 중 약 {reachable}회에서 멈춰요.", "warning"
+            )
+            notices.append((
+                f"{limit_min}분이 지나면 횟수를 다 채우지 못하고 멈춰요",
+                f"지금 간격으로는 {max_clicks:,}회 중 약 {reachable:,}회까지만 클릭해요. "
+                "다 채우려면 간격이나 횟수를 줄여 주세요.",
+            ))
+        if notices:
+            # 안내 칸은 하나뿐이라 따로 띄우면 뒤의 것이 멈추는 방법을 덮는다.
+            title, body = notices[0]
+            self._show_feedback("warning", title, "\n".join([body, *(f"{t}. {b}" for t, b in notices[1:])]))
         self.macro_thread.start()
 
         # Windows / macOS 절전 모드 방지
@@ -3612,6 +3724,25 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     return
                 if _steady_now() - run_start >= MAX_RUNTIME_SECONDS:
                     logging.warning(f'반복 클릭 최대 실행시간 도달: {clicks}회')
+                    if max_clicks != -1:
+                        # 정한 횟수를 못 채웠으므로 완료라고 하지 않는다.
+                        self._safe_emit(
+                            self.bridge.status_signal, f"시간 상한으로 정지 ({clicks:,} / {max_clicks:,}회)"
+                        )
+                        self._safe_emit(
+                            self.bridge.log_signal,
+                            f"[정지] 최대 실행시간({MAX_RUNTIME_SECONDS // 60}분)에 도달해 "
+                            f"{max_clicks}회 중 {clicks}회만 클릭하고 멈췄어요.",
+                            "warning",
+                        )
+                        self._safe_emit(
+                            self.bridge.feedback_signal,
+                            "warning",
+                            "정한 횟수를 채우지 못하고 멈췄어요",
+                            f"최대 실행시간({MAX_RUNTIME_SECONDS // 60}분)이 지나 "
+                            f"{max_clicks:,}회 중 {clicks:,}회만 클릭했어요.",
+                        )
+                        return
                     self._safe_emit(self.bridge.status_signal, "완료")
                     self._safe_emit(
                         self.bridge.log_signal,
@@ -3645,6 +3776,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     ty,
                     corner_failsafe=corner_failsafe,
                     is_late=lambda limit=late_after: _steady_now() > limit,
+                    anchored=has_locked_anchor and (stop_on_move or self._hotkeys_down()),
                 )
                 if outcome == "own_window":
                     now_mono = time.monotonic()
@@ -3664,7 +3796,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     if self.macro_stop.wait(0.05):
                         return
                     continue
-                if outcome == "moved" and not stop_on_move:
+                if outcome == "moved" and has_locked_anchor and self._check_cursor_move_failsafe(stop_on_move, tx, ty):
+                    # 누르기 직전(좌표를 맞추는 사이)에 민 것도 놓치지 않고 멈춘다.
+                    logging.info(f'반복 클릭 커서 이동 비상 정지 ({clicks}회 완료)')
+                    return
+                if outcome == "moved" and (has_locked_anchor or not (stop_on_move or self._hotkeys_down())):
                     # 커서 이동 중지를 끈 경우: 빗나간 위치는 누르지 않고 다음 차례에 다시 맞춘다.
                     # 주기를 새로 잡지 않으면 5초 넘게 움직일 때 '늦은 클릭'으로 보고 멈춰 버린다.
                     next_click_at = _steady_now()
@@ -3798,12 +3934,15 @@ def main():
             if already_running(retries=1):
                 logging.info('동시 실행 감지로 기존 인스턴스를 활성화하고 종료합니다.')
             else:
-                logging.warning('기존 인스턴스가 응답하지 않아 안내 후 종료합니다.')
+                as_admin = getattr(instance_server, "locked_by_admin", False)
+                if not as_admin:
+                    logging.warning('기존 인스턴스가 응답하지 않아 안내 후 종료합니다.')
                 box = MessageBox()
                 box.setIcon(MessageBox.Information)
                 box.setWindowTitle(APP_NAME)
                 box.setTextFormat(Qt.PlainText)
                 box.setText(
+                    "싹싹매크로가 이미 관리자 권한으로 실행 중이에요." if as_admin else
                     "싹싹매크로가 이미 실행 중이지만 응답하지 않고 있어요.\n"
                     "기존 창을 닫거나 작업 관리자에서 종료한 뒤 다시 실행해 주세요."
                 )
