@@ -2958,13 +2958,18 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             return True
         return False
 
+    def _hotkeys_down(self) -> bool:
+        """F10 정지를 쓸 수 없는 상태인지 (시작 전이든 실행 중에 끊겼든)."""
+        return self._hotkeys_enabled and not self._hotkey_available
+
     def _check_cursor_move_failsafe(
         self,
         stop_on_move: bool,
         anchor_x: int | None,
         anchor_y: int | None,
     ) -> bool:
-        if not stop_on_move or anchor_x is None or anchor_y is None:
+        # F10이 끊기면 커서가 계속 고정 좌표로 끌려가 정지 단추에도 모서리에도 닿지 못하므로, 설정을 꺼 두었어도 멈춘다.
+        if not (stop_on_move or self._hotkeys_down()) or anchor_x is None or anchor_y is None:
             return False
         try:
             pos = self.mouse.position
@@ -3386,6 +3391,13 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._run_started_ts = time.time()
         self._run_target_ts = target_ts if tab_idx == 1 else 0.0
         self._set_running_ui(True)
+        if tab_idx == 2 and tx is not None and not stop_on_move and self._hotkeys_down():
+            self._append_log("[알림] F10을 쓸 수 없어 이번 실행은 커서를 크게 움직이면 멈춰요.", "warning")
+            self._show_feedback(
+                "warning",
+                "이번 실행은 커서를 크게 움직이면 멈춰요",
+                "단축키 F10을 쓸 수 없고 커서가 고정 좌표로 계속 돌아가서, 멈출 수 있도록 커서 이동 정지를 켰어요.",
+            )
         if tab_idx == 2 and max_clicks != -1 and (max_clicks - 1) * interval_ms >= MAX_RUNTIME_SECONDS * 1000:
             limit_min = MAX_RUNTIME_SECONDS // 60
             reachable = -(-MAX_RUNTIME_SECONDS * 1000 // interval_ms)
@@ -3753,7 +3765,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     if self.macro_stop.wait(0.05):
                         return
                     continue
-                if outcome == "moved" and not stop_on_move:
+                if outcome == "moved" and not stop_on_move and not self._hotkeys_down():
                     # 커서 이동 중지를 끈 경우: 빗나간 위치는 누르지 않고 다음 차례에 다시 맞춘다.
                     # 주기를 새로 잡지 않으면 5초 넘게 움직일 때 '늦은 클릭'으로 보고 멈춰 버린다.
                     next_click_at = _steady_now()
