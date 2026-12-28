@@ -77,6 +77,7 @@ class InstanceServer(QObject):
         self._timeout_ms = timeout_ms
         self._mutex_handle = None
         self._already_locked = False
+        self._locked_by_admin = False
         self._server = QLocalServer(self)
         self._server.newConnection.connect(self._on_new_connection)
 
@@ -95,7 +96,7 @@ class InstanceServer(QObject):
                 self._mutex_handle = handle
             elif err == ERROR_ACCESS_DENIED:
                 # 관리자 권한으로 켜 둔 창의 뮤텍스는 있어도 열 수 없다. 둘 다 켜지면 F9 한 번에 두 번씩 클릭한다.
-                self._already_locked = True
+                self._already_locked = self._locked_by_admin = True
                 logging.warning("다른 권한으로 실행 중인 인스턴스가 있습니다: %s", server_name)
                 return
             else:
@@ -117,6 +118,10 @@ class InstanceServer(QObject):
     @property
     def already_locked(self) -> bool:
         return self._already_locked
+
+    @property
+    def locked_by_admin(self) -> bool:
+        return self._locked_by_admin
 
     def _release_mutex(self) -> None:
         if self._mutex_handle is not None and _kernel32 is not None:
