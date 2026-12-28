@@ -57,6 +57,28 @@ def test_fixed_repeat_can_be_stopped_by_hand_when_f10_is_dead(make_window, monke
     assert "커서 이동" in win.status_badge.text()
 
 
+def test_time_limit_notice_does_not_hide_how_to_stop_without_f10(make_window, monkeypatch):
+    """두 안내가 함께 필요한 실행에서 뒤의 안내가 멈추는 방법을 덮으면 안 된다."""
+    win = make_window()
+    monkeypatch.setattr(win, "_get_screen_geometries", lambda: list(SCREEN))
+    monkeypatch.setattr(win, "_check_hotkey_listener_health", lambda: False)
+    monkeypatch.setattr(win, "_worker_interval", lambda *a, **k: None)
+    win._hotkeys_enabled, win._hotkey_available = True, False
+    win._on_coord_locked(960, 540)
+    win.tabs.setCurrentIndex(2)
+    win.interval_unit.setCurrentIndex(1)
+    win.interval_val.setValue(60)
+    win.radio_finite.setChecked(True)
+    win.click_count.setValue(100)
+    win.stop_on_move_cb.setChecked(False)
+    assert win._on_start() is True
+    assert not win.feedback_banner.isHidden()
+    assert win.feedback_title_lbl.text() == "이번 실행은 커서를 크게 움직이면 멈춰요"
+    body = win.feedback_body_lbl.text()
+    assert "커서 이동 정지를 켰어요" in body
+    assert "60분이 지나면 횟수를 다 채우지 못하고 멈춰요" in body and "100회 중 약 60회" in body
+
+
 def test_fixed_repeat_keeps_the_move_setting_while_f10_works(make_window, monkeypatch):
     win = make_window()
     win._hotkey_available = True
