@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QRadioButton, QTextEdit, QDateTimeEdit,
     QFrame, QSlider, QScrollArea, QSizePolicy, QSpacerItem
 )
-from PySide6.QtCore import Qt, QEvent, QTimer, Signal, QObject, QDateTime, QTime, QRect, QRectF, QUrl
+from PySide6.QtCore import Qt, QEvent, QTimer, Signal, QObject, QDate, QDateTime, QTime, QRect, QRectF, QUrl
 from PySide6.QtGui import (
     QColor, QPainter, QPainterPath, QPixmap, QDesktopServices, QGuiApplication
 )
@@ -1448,6 +1448,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         col.addWidget(plain_label("클릭할 시각", "fieldLabel"))
         self.schedule_dt = QDateTimeEdit()
         self.schedule_dt.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+        # Windows 는 1970년 전과 3000년 뒤를 시각으로 바꾸지 못해, 시작을 눌러도 아무 반응이 없게 된다.
+        self.schedule_dt.setDateRange(QDate(2000, 1, 1), QDate(2999, 12, 31))
         self.schedule_dt.setDateTime(_whole_second_qdatetime(QDateTime.currentDateTime().addSecs(60)))
         self.schedule_dt.setCalendarPopup(True)
         self.schedule_ms = QSpinBox(); self.schedule_ms.setRange(0, 999); self.schedule_ms.setSuffix(" ms")
