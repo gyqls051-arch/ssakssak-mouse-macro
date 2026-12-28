@@ -103,3 +103,37 @@ def test_unreadable_settings_are_kept_as_bak_before_defaults_are_saved(make_wind
     assert macro_app.load_macro_settings(target)[1] is False
     win._save_current_settings()  # 다음 저장이 백업을 덮어쓰지 않는다
     assert backup.read_bytes() == original
+
+
+def test_unwritable_settings_folder_fails_at_once_instead_of_retrying(make_window, isolated_config_dir, monkeypatch):
+    win = make_window()
+    tries = []
+
+    def denied(path, *_a, **_k):
+        tries.append(path)
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(macro_app.os, "open", denied)
+    win._save_current_settings()
+    assert len(tries) == 1
+    assert "설정을 저장하지 못했어요" in win.feedback_title_lbl.text()
+
+    tries.clear()
+    win._on_auto_update_toggled(False)
+    assert len(tries) == 1
+
+
+def test_app_still_starts_when_the_log_file_cannot_be_opened(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSAK_MACRO_LOG_DIR", str(tmp_path))
+    root = macro_app.logging.getLogger()
+    saved, level = list(root.handlers), root.level
+
+    def denied(*_a, **_k):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(macro_app, "RotatingFileHandler", denied)
+    try:
+        assert macro_app.setup_logging().endswith("macro_log.txt")
+    finally:
+        root.handlers[:] = saved
+        root.setLevel(level)

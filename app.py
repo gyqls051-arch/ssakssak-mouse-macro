@@ -11,9 +11,9 @@ import html
 import json
 import sys
 import os
+import secrets
 import re
 import stat
-import tempfile
 import time
 import logging
 import threading
@@ -476,9 +476,12 @@ def _log_dir():
 def setup_logging():
     log_dir = _log_dir()
     log_path = os.path.join(log_dir, 'macro_log.txt')
-    handler = RotatingFileHandler(
-        log_path, maxBytes=512 * 1024, backupCount=3, encoding='utf-8'
-    )
+    try:
+        handler = RotatingFileHandler(
+            log_path, maxBytes=512 * 1024, backupCount=3, encoding='utf-8'
+        )
+    except OSError:
+        handler = logging.NullHandler()  # 기록할 수 없는 폴더여도 앱은 켜져야 한다
     handler.setFormatter(logging.Formatter(
         '%(asctime)s [%(levelname)s] %(message)s', datefmt='%Y-%m-%d %H:%M:%S'
     ))
@@ -656,6 +659,29 @@ def load_macro_settings(path: str | os.PathLike[str]) -> tuple[dict, bool]:
         return default_macro_settings(), True
 
 
+def _create_temp_file(folder: Path, prefix: str) -> tuple[int, str]:
+    """folder에 새 임시 파일을 만든다. 만들 수 없는 폴더면 바로 OSError.
+
+    tempfile.mkstemp는 Windows에서 쓰기 거부를 이름 충돌로 보고 거의 끝없이 다시 시도해 앱이 멈춘다.
+    """
+    for _ in range(10):
+        name = os.path.join(folder, f"{prefix}{secrets.token_hex(8)}.tmp")
+        try:
+            return os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), name
+        except FileExistsError:
+            continue
+    raise FileExistsError("임시 파일 이름을 정하지 못했습니다.")
+
+
+def _check_can_save(folder: Path) -> None:
+    """folder에 파일을 만들 수 없으면 OSError. ssak_update의 저장이 mkstemp에서 멈추지 않게 먼저 부른다."""
+    _check_plain_settings_path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, name = _create_temp_file(folder, ".probe.")
+    os.close(fd)
+    os.unlink(name)
+
+
 def save_macro_settings(path: str | os.PathLike[str], data: dict, *, keep_previous: bool = False) -> dict:
     """설정을 임시 파일 + os.replace로 원자적 저장한다.
 
@@ -666,11 +692,7 @@ def save_macro_settings(path: str | os.PathLike[str], data: dict, *, keep_previo
     target.parent.mkdir(parents=True, exist_ok=True)
     _check_plain_settings_path(target)
     payload = json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-        dir=str(target.parent),
-    )
+    fd, tmp_name = _create_temp_file(target.parent, f".{target.name}.")
     f = None
     try:
         f = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
@@ -2265,6 +2287,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if self._loading_settings:
             return
         try:
+            _check_can_save(self._config_path)
             self._update_prefs = set_auto_check_enabled(self._update_prefs_path, bool(checked))
         except OSError as exc:
             self._update_prefs.auto_check_enabled = bool(checked)
@@ -2278,6 +2301,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             return
         self.update_banner.hide()
         try:
+            _check_can_save(self._config_path)
             self._update_prefs = snooze_update_alerts(self._update_prefs_path, days=SNOOZE_DAYS)
         except OSError as exc:
             self._update_prefs.snooze_until = time.time() + SNOOZE_DAYS * 86400.0
@@ -2293,6 +2317,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if not version:
             return
         try:
+            _check_can_save(self._config_path)
             self._update_prefs = skip_update_version(self._update_prefs_path, version)
         except OSError as exc:
             self._update_prefs.skipped_version = version
