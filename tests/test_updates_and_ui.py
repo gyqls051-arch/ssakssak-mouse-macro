@@ -507,3 +507,11 @@ def test_v120_corrupt_update_prefs_recovers_to_defaults(make_window, isolated_co
     assert win._update_prefs.auto_check_enabled is True
     assert win._update_prefs.snooze_until is None
     assert win._update_prefs.skipped_version is None
+
+
+def test_schedule_pane_says_what_it_is_for_and_which_clock_it_uses(make_window, monkeypatch):
+    texts, real = [], macro_app.plain_label
+    monkeypatch.setattr(macro_app, "plain_label", lambda text="", *a, **k: texts.append(text) or real(text, *a, **k))
+    make_window()
+    desc, = [t for t in texts if t.startswith("정해 둔 시각에")]
+    assert "정시에 열리는 신청·등록 페이지에 좋아요." in desc and "이 PC의 시계가 기준" in desc
