@@ -297,9 +297,9 @@ class InputStateMonitor:
         (0x10, "shift"),
         (0x11, "ctrl"),
         (0x12, "alt"),
-        (0x78, "F8"),
-        (0x79, "F9"),
-        (0x7A, "F10"),
+        (0x77, "F8"),
+        (0x78, "F9"),
+        (0x79, "F10"),
     )
 
     def __init__(self):
