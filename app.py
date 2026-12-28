@@ -2657,6 +2657,10 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
 
     # ─── Coordinate Locking ───
     def _on_coord_locked(self, x, y):
+        if self._run_in_progress():
+            # 실행 중인 작업은 시작할 때의 좌표를 누른다. 화면만 새 좌표로 바뀌지 않게 한다.
+            self._append_log("[알림] 실행 중이라 좌표를 바꾸지 않았어요. 멈춘 뒤 F8을 다시 눌러 주세요.", "warning")
+            return
         self._apply_locked_coord_ui(x, y)
         self.use_locked_cb.setChecked(True)
         self.use_locked_cb.update()
@@ -2710,6 +2714,10 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._press_lock.release()
         return True
 
+    def _run_in_progress(self) -> bool:
+        """정지 요청 없이 실행(예약 대기 포함) 중인지. pynput 스레드에서도 부른다."""
+        return self._is_macro_running() and not self.macro_stop.is_set()
+
     def _handle_hotkey_press(self, key):
         """pynput 백그라운드 스레드에서 호출되는 전역 단축키 콜백.
 
@@ -2721,13 +2729,19 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             if key == keyboard.Key.f8:
                 pos = self.mouse.position
                 self._safe_emit(self.bridge.coord_locked_signal, int(pos[0]), int(pos[1]))
-                self._safe_emit(self.bridge.log_signal, "[HOTKEY] F8: 좌표 고정됨", "system")
+                if not self._run_in_progress():
+                    self._safe_emit(self.bridge.log_signal, "[HOTKEY] F8: 좌표 고정됨", "system")
             elif key == keyboard.Key.f9:
                 with self._hotkey_lock:
                     if self._f9_pressed or self._shutting_down:
                         return
                     self._f9_pressed = True
                     req_stop_seq = self._stop_seq
+                if self._run_in_progress():
+                    self._safe_emit(
+                        self.bridge.log_signal, "[알림] 이미 실행 중이라 F9를 무시했어요. 멈추려면 F10을 눌러 주세요.", "warning"
+                    )
+                    return
                 self._safe_emit(self.bridge.log_signal, "[HOTKEY] F9: 매크로 시작", "system")
                 self._safe_emit(self.bridge.hotkey_start_signal, req_stop_seq)
             elif key == keyboard.Key.f10:
@@ -2750,6 +2764,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         with self._hotkey_lock:
             if req_stop_seq != self._stop_seq:
                 return False
+        if self._run_in_progress():
+            return False
         return self._on_start(expected_stop_seq=req_stop_seq)
 
     def _on_hotkey_stop(self):
