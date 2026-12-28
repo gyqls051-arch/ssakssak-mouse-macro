@@ -47,7 +47,12 @@ jobs:
       - name: Build app folder and installer (unsigned)
         shell: pwsh
         run: ./tests/windows/build_installer.ps1
-      - name: Install, start, close, reinstall, uninstall
+      - name: Install the published version first
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest/download/SsakSsakMacro-Setup.exe' -OutFile "$env:RUNNER_TEMP/Published.exe"
+          python tests/windows/check_install.py "$env:RUNNER_TEMP/Published.exe" --leave-installed
+      - name: Install over it, start, close, reinstall, uninstall
         run: python tests/windows/check_install.py dist/SsakSsakMacro-Setup.exe
       - name: Stop anything left
         if: always()

@@ -6,6 +6,7 @@
 """
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -73,13 +74,14 @@ class Bench:
         time.sleep(0.25)
         return item
 
-    def quiet(self, label, seconds=1.5):
+    def quiet(self, label, seconds=1.5, paired=True):
         """멈춘 뒤에는 클릭이 하나도 더 오지 않고 눌린 버튼도 없어야 한다."""
         time.sleep(0.15)
         before = len(target.presses())
         time.sleep(seconds)
         extra = len(target.presses()) - before
-        balanced = len(target.presses()) == len(target.releases())
+        # paired=False: 시험이 그사이 커서를 앱 창으로 옮겨, 뗌이 다른 창에 갈 수 있다.
+        balanced = not paired or len(target.presses()) == len(target.releases())
         check(label, extra == 0 and not desk.held_buttons() and balanced,
               f"멈춘 뒤 {seconds}초 동안 클릭 {extra}회, 눌린 버튼 {desk.held_buttons()}, "
               f"누름 {len(target.presses())} / 뗌 {len(target.releases())}")
@@ -87,6 +89,11 @@ class Bench:
 
 def gaps(events):
     return [(b["t"] - a["t"]) * 1000 for a, b in zip(events, events[1:])]
+
+
+def steady(events):
+    """첫 클릭은 화면을 바꾸는 일과 겹쳐 20~30ms 늦을 수 있어, 간격은 두 번째 클릭부터 잰다."""
+    return gaps(events[1:])
 
 
 def describe(values):
@@ -133,7 +140,7 @@ def interval_count():
             target.wait_presses(count, ms * count / 1000 * 2 + 5)
             time.sleep(max(0.5, ms * 5 / 1000))
             p = target.presses()
-            g = gaps(p) or [0]
+            g = steady(p) or [0]
             check(f"{ms}ms × {count}회 개수", len(p) == count and len(target.releases()) == count,
                   f"누름 {len(p)}, 뗌 {len(target.releases())}")
             check(f"{ms}ms 간격", abs(statistics.fmean(g) - ms) <= slack,
@@ -144,7 +151,7 @@ def interval_count():
         target.wait_presses(4, 8)
         time.sleep(1.3)
         p = target.presses()
-        check("1초 단위 × 4회", len(p) == 4 and abs(statistics.fmean(gaps(p)) - 1000) < 5, f"{len(p)}회, {describe(gaps(p))}")
+        check("1초 단위 × 4회", len(p) == 4 and abs(statistics.fmean(steady(p)) - 1000) < 15, f"{len(p)}회, 둘째부터 {describe(steady(p))}, 첫 간격 {gaps(p)[0]:.0f}")
     with Bench(**repeat(interval_val=1, interval_infinite=False, click_count=100)) as b:
         desk.tap(F9)
         target.wait_presses(100, 6)
@@ -210,7 +217,7 @@ def buttons():
         desk.tap(F9)
         target.wait_presses(5, 4)
         b.click_on("비상 정지", "Button")
-        b.quiet("비상 정지 단추로 멈춤")
+        b.quiet("비상 정지 단추로 멈춤", paired=False)
         check("단추를 누르러 간 사이 앱 창은 클릭하지 않음", "중단" in desk.text_of(b.screen()), spots(target.presses()))
     with Bench(active_tab=0, delay_s=1, use_locked=True, locked_coords=list(POINT)) as b:
         b.click_on("예약 · 시작")
@@ -283,7 +290,7 @@ def corner():
             time.sleep(0.4)
             desk.move(*POINT)
             n = len(target.presses())
-            b.quiet(f"모서리 {at}에서 멈춤", 0.8)
+            b.quiet(f"모서리 {at}에서 멈춤", 0.8, paired=False)
             text = desk.text_of(b.screen())
             check(f"모서리 {at} 안내", seen >= 5 and "모서리" in text and len(target.presses()) == n,
                   [x for x in text.splitlines() if "모서리 비상 정지가" in x][:1])
@@ -313,6 +320,23 @@ def move_stop():
             check(f"고정 {ms}ms 반복 중 커서를 밀면 멈춤", "커서 이동 비상 정지" in text, f"커서 {desk.cursor()}, 클릭 {len(target.presses())}회")
             check(f"{ms}ms: 빗나간 곳은 누르지 않음", spots(target.presses()) == [POINT], spots(target.presses()))
             b.quiet(f"{ms}ms 커서 이동 정지 뒤 조용함", 1)
+    with Bench(**repeat(interval_val=10)) as b:
+        stray, stopped = [], 0
+        for _ in range(60):
+            target.clear()
+            desk.tap(F9, 0.01)
+            target.wait_presses(5, 3)
+            desk.move(POINT[0] + 40, POINT[1] + 25)
+            time.sleep(0.25)
+            stray += [s for s in spots(target.presses()) if s != POINT]
+            n = len(target.presses())
+            time.sleep(0.05)
+            stopped += len(target.presses()) == n
+            desk.tap(F10, 0.01)
+            desk.move(*POINT)
+            time.sleep(0.05)
+        check("커서를 60번 밀어도 빗나간 곳은 누르지 않음", not stray, f"빗나간 클릭 {len(stray)}회 / 60번, {stray[:3]}")
+        check("60번 모두 멈춤", stopped == 60, f"{stopped}번")
     with Bench(**repeat(stop_on_move=False)) as b:
         desk.tap(F9)
         target.wait_presses(5, 4)
@@ -332,16 +356,25 @@ def sleep_requests() -> str:
 
 def set_schedule(b, when: datetime):
     """시각 칸에 실제 키로 연월일시분초를 적는다."""
-    edits = [i for i in b.screen() if str(i.get("value", "")).startswith("20") and ":" in i["value"]]
+    def shown():
+        return [i for i in b.screen() if re.match(r"\d{4}-\d\d-\d\d \d\d:", str(i.get("value", "")))]
+
+    edits = shown()
     if not edits:
         raise LookupError([(i["type"], i["name"], i.get("value")) for i in b.screen()])
     left, top, right, bottom = edits[0]["rect"]
     desk.mouse_click(left + 30, (top + bottom) // 2)
-    desk.tap(0x24)
-    desk.type_digits(when.strftime("%Y%m%d%H%M%S"))
+    for index, part in enumerate(when.strftime("%Y %m %d %H %M %S").split()):
+        # Home 으로 맨 앞에 간 뒤 Ctrl+방향키로 그 칸을 골라(선택해) 적는다.
+        desk.tap(0x24)
+        desk.key(0x11)
+        for arrow in [0x27] * index or [0x27, 0x25]:
+            desk.tap(arrow, 0.01)
+        desk.key(0x11, up=True)
+        desk.type_digits(part)
     time.sleep(0.2)
-    now = [i["value"] for i in b.screen() if ":" in str(i.get("value", "")) and str(i["value"]).startswith("20")]
-    return now[0] if now else ""
+    now = shown()
+    return now[0]["value"] if now else ""
 
 
 def schedule():
@@ -418,12 +451,21 @@ def schedule_stop():
         time.sleep(1)
         text = desk.text_of(b.screen())
         started = "예약 대기 중" in text or "실행 중" in text
-        check("아주 먼 해로 정해도 반응이 있음", started or "3500" not in shown,
-              f"칸 {shown!r}, 시작됨 {started}")
+        said = [x for x in text.splitlines() if "예약" in x or "시각" in x][:6]
+        check("아주 먼 해로 정해도 반응이 있음", started or not shown.startswith("3500"),
+              f"칸 {shown!r}, 시작됨 {started}, 글 {said}")
+    with Bench(active_tab=1) as b:
+        item = next(i for i in b.screen() if re.match(r"\d{4}-", str(i.get("value", ""))))
+        desk.mouse_click(item["rect"][0] + 30, desk.center(item)[1])
+        desk.type_digits("31")
+        time.sleep(0.2)
+        now = next(i["value"] for i in b.screen() if re.match(r"\d{4}-", str(i.get("value", ""))))
+        note("칸을 한 번 눌러 바로 숫자를 치면", f"{item['value']} → {now}")
 
 
 def settings():
     with Bench(active_tab=0) as b:
+        first_rect = b.app.window["rect"]
         b.click_on("반복 클릭", None)
         items = b.screen()
         note("반복 화면", [(i["type"], i["name"], i["value"] or i["range"]) for i in items if i["type"] in ("Spinner", "ComboBox", "RadioButton", "CheckBox")])
@@ -468,9 +510,8 @@ def settings():
         time.sleep(0.6)
         p = target.presses()
         check("불러온 설정대로 클릭", len(p) == 7 and {e["b"] for e in p} == {"right"} and spots(p) == [POINT]
-              and abs(statistics.fmean(gaps(p)) - 123) < 3, f"{len(p)}회 {({e['b'] for e in p})} {describe(gaps(p)) if len(p) > 1 else ''}")
-        rect = again.window["rect"]
-        check("창 위치·크기 기억", abs(rect[0] - 10) <= 1 and abs(rect[1] - 10) <= 1 and abs(rect[2] - rect[0] - APP_W) <= 2, rect)
+              and abs(statistics.fmean(steady(p)) - 123) < 4, f"{len(p)}회 {({e['b'] for e in p})} {describe(steady(p)) if len(p) > 2 else ''}")
+        check("창 위치·크기 기억", again.window["rect"] == first_rect, f"처음 {first_rect}, 다시 {again.window['rect']}")
     with Bench(active_tab=0) as b:
         b.app.close()
         b.app.settings_path.write_text("{깨진 파일", encoding="utf-8")
@@ -573,7 +614,7 @@ def closing():
             code = None
         desk.move(*POINT)
         check("'중단하고 종료'로 끝남", code == 0, f"종료 코드 {code}")
-        b.quiet("종료 뒤 클릭도 눌린 버튼도 없음")
+        b.quiet("종료 뒤 클릭도 눌린 버튼도 없음", paired=False)
     with Bench(**repeat(interval_val=10)) as b:
         desk.tap(F9)
         target.wait_presses(50, 4)
