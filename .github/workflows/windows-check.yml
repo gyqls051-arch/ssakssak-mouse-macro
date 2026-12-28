@@ -1,0 +1,111 @@
+name: Windows check
+
+on:
+  push:
+    branches:
+      - 'check/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  tests:
+    name: Test suite on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up pinned Python and dependencies
+        shell: pwsh
+        run: ./tests/windows/setup_runner.ps1
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -rfEs --tb=short -o cache_dir="${{ runner.temp }}/pytest_macro"
+
+  build:
+    name: Build and install
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up pinned Python, dependencies and Inno Setup
+        shell: pwsh
+        run: ./tests/windows/setup_runner.ps1 -Inno
+      - name: Build app folder and installer (unsigned)
+        shell: pwsh
+        run: ./tests/windows/build_installer.ps1
+      - name: Install, start, close, reinstall, uninstall
+        run: python tests/windows/check_install.py dist/SsakSsakMacro-Setup.exe
+      - name: Stop anything left
+        if: always()
+        shell: pwsh
+        run: Get-Process SsakSsakMacro -ErrorAction SilentlyContinue | Stop-Process -Force
+
+  features:
+    name: Features (${{ matrix.which }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.which != 'fixed' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [published, published-source, fixed]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check out the published code
+        if: matrix.which == 'published-source'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: v1.0.7
+          path: published-src
+      - name: Set up pinned Python, dependencies and Inno Setup
+        shell: pwsh
+        run: ./tests/windows/setup_runner.ps1 -Inno
+      - name: Build this branch
+        if: matrix.which == 'fixed'
+        shell: pwsh
+        run: |
+          ./tests/windows/build_installer.ps1
+          Copy-Item dist/SsakSsakMacro-Setup.exe "$env:RUNNER_TEMP/Setup.exe"
+      - name: Download the published installer
+        if: matrix.which == 'published'
+        shell: pwsh
+        run: |
+          $base = 'https://github.com/gyqls051-arch/ssakssak-mouse-macro/releases/latest/download'
+          Invoke-WebRequest "$base/SsakSsakMacro-Setup.exe" -OutFile "$env:RUNNER_TEMP/Setup.exe"
+          Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile "$env:RUNNER_TEMP/SHA256SUMS.txt"
+          $want = ((Get-Content "$env:RUNNER_TEMP/SHA256SUMS.txt" | Select-String 'Setup.exe').Line -split '\s+')[0]
+          $got = (Get-FileHash "$env:RUNNER_TEMP/Setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "SHA-256 $got"
+          if ($got -ne $want) { throw 'The published installer does not match SHA256SUMS.txt' }
+      - name: Install and start
+        if: matrix.which != 'published-source'
+        run: python tests/windows/check_install.py "$env:RUNNER_TEMP/Setup.exe" --leave-installed
+      - name: Check features
+        shell: pwsh
+        run: |
+          if ('${{ matrix.which }}' -eq 'published-source') {
+            python tests/windows/check_features.py (Get-Command python).Source "$PWD/published-src/app.py"
+          } else {
+            python tests/windows/check_features.py "$env:LOCALAPPDATA/Programs/SsakSsakMacro/SsakSsakMacro.exe"
+          }
+      - name: Stop anything left
+        if: always()
+        shell: pwsh
+        run: Get-Process SsakSsakMacro -ErrorAction SilentlyContinue | Stop-Process -Force
