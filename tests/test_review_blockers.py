@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QRect
+from PySide6.QtCore import QCoreApplication, QDateTime, QRect
 from pynput import keyboard
 
 import app as macro_app
@@ -903,3 +903,174 @@ def test_mixed_start_stop_close_error_orders(window, qapp, seed):
         assert mouse.held == set(), context
         assert win.macro_stop.is_set() or not win._is_macro_running(), context
         assert win._is_macro_running() is False, context
+
+
+# ─── 예약을 기다리는 동안의 모서리 정지와 클릭 없이 끝난 예약 알림 ───
+
+@pytest.fixture
+def schedule(window, monkeypatch):
+    """두 시간 뒤로 예약을 시작한다. until(초)은 예정 시각이 그만큼 남은 때로 시간을 흘려보낸다."""
+    alerts = []
+
+    def alert(target, msec=0):
+        assert threading.current_thread() is threading.main_thread()  # 창 알림은 GUI 스레드에서만 부른다
+        alerts.append(target)
+
+    monkeypatch.setattr(macro_app.QApplication, "alert", staticmethod(alert))
+
+    def _start(mouse=None, ahead=7200, fixed=None):
+        clock = ShiftedClock(monkeypatch)
+        win, mouse = window(mouse)
+        if fixed is not None:
+            win._on_coord_locked(*fixed)
+        win.corner_failsafe_cb.setChecked(True)
+        win.tabs.setCurrentIndex(1)
+        win.schedule_dt.setDateTime(QDateTime.currentDateTime().addSecs(ahead))
+        started = win._on_start()
+
+        def until(seconds):
+            clock.wall = clock.steady = win._run_target_ts - seconds - REAL_TIME()
+
+        return SimpleNamespace(win=win, mouse=mouse, alerts=alerts, until=until, started=started)
+
+    return _start
+
+
+def look_at_cursor(win):
+    """실제 앱에서는 50ms 타이머가 하는 일: 커서 위치를 보고, 작업 스레드가 보낸 신호를 처리한다."""
+    win._update_cursor_pos()
+    QCoreApplication.processEvents()
+
+
+def test_corner_while_schedule_waits_does_not_cancel(schedule):
+    s = schedule()
+    s.mouse.position = (0, 0)
+    for remaining in (7200, 60, macro_app.SCHEDULE_CORNER_WINDOW_S + 1):
+        s.until(remaining)
+        for _ in range(5):
+            look_at_cursor(s.win)
+            time.sleep(0.05)
+        assert s.win._is_macro_running() is True, remaining
+        assert s.win.macro_stop.is_set() is False, remaining
+        assert s.win.hero_text.title == "예약됨"
+
+    # 모서리에서 나온 뒤에는 예약한 시각에 그대로 누른다
+    s.mouse.position = (500, 500)
+    s.until(0.3)
+    s.win.macro_thread.join(2.0)
+    QCoreApplication.processEvents()
+    assert len(s.mouse.presses) == 1
+    assert s.win.status_badge.text() == "완료"
+    assert s.alerts == []
+
+
+@pytest.mark.parametrize("seen_by", ["worker", "gui"])
+@pytest.mark.parametrize("fixed", [(700, 400), None], ids=["fixed", "cursor"])
+def test_corner_right_before_scheduled_click_cancels_and_alerts(schedule, monkeypatch, seen_by, fixed):
+    s = schedule(fixed=fixed)
+    if seen_by == "gui":
+        monkeypatch.setattr(s.win, "_check_worker_failsafe", lambda *_a: False)
+    s.until(macro_app.SCHEDULE_CORNER_WINDOW_S - 1)
+    time.sleep(0.15)
+    look_at_cursor(s.win)
+    assert s.win._is_macro_running() is True
+
+    s.mouse.position = (0, 0)
+    if seen_by == "gui":
+        look_at_cursor(s.win)
+    s.win.macro_thread.join(1.0)
+    QCoreApplication.processEvents()
+    assert s.win._is_macro_running() is False
+    assert s.mouse.presses == []
+    assert "모서리" in s.win.feedback_title_lbl.text()
+    assert "비상 정지" in s.win.status_badge.text()
+    assert s.alerts == [s.win]
+
+
+@pytest.mark.parametrize("remaining", [7200, 2])
+@pytest.mark.parametrize("how", ["f10", "button", "close"])
+def test_user_stop_ends_schedule_at_once_without_alert(schedule, how, remaining):
+    s = schedule()
+    s.until(remaining)
+    time.sleep(0.15)
+    began = REAL_MONOTONIC()
+    if how == "f10":
+        run_in_thread(s.win._handle_hotkey_press, keyboard.Key.f10).join(1.0)
+    elif how == "button":
+        s.win.panic_stop_btn.click()
+    else:
+        s.win.close()
+    s.win.macro_thread.join(1.0)
+    assert REAL_MONOTONIC() - began < 0.5
+    assert s.win._is_macro_running() is False
+    QCoreApplication.processEvents()
+    assert s.mouse.presses == []
+    assert s.alerts == []
+
+
+@pytest.mark.parametrize("late", [0.6, 3 * 3600])
+def test_waking_up_after_scheduled_time_does_not_click_and_alerts(schedule, late):
+    """절전에서 깨어나니 예정 시각이 지난 경우. 허용 오차(0.5초)를 막 넘긴 때도 같다."""
+    s = schedule()
+    s.until(-late)
+    s.win.macro_thread.join(2.0)
+    QCoreApplication.processEvents()
+    assert s.mouse.presses == []
+    assert "예정 시각이 지나" in s.win.feedback_title_lbl.text()
+    assert "중단" in s.win.status_badge.text()
+    assert s.alerts == [s.win]
+
+
+def test_schedule_error_is_shown_and_alerts(schedule):
+    s = schedule()
+
+    def boom():
+        raise OSError("input failed")
+
+    s.mouse.on_press = boom
+    s.until(0.2)
+    s.win.macro_thread.join(2.0)
+    QCoreApplication.processEvents()
+    assert "오류" in s.win.status_badge.text()
+    assert "오류" in s.win.feedback_title_lbl.text()
+    assert s.win.feedback_banner.isHidden() is False
+    assert s.alerts == [s.win]
+
+
+def test_blocked_scheduled_click_alerts(schedule, monkeypatch):
+    s = schedule()
+    monkeypatch.setattr(s.win, "_own_window_rect", (400, 400, 600, 600))
+    s.until(0.2)
+    s.win.macro_thread.join(2.0)
+    QCoreApplication.processEvents()
+    assert s.mouse.presses == []
+    assert "매크로 창 위" in s.win.feedback_title_lbl.text()
+    assert s.alerts == [s.win]
+
+
+def test_killswitch_during_schedule_alerts(schedule):
+    s = schedule()
+    s.win._on_update_result({"kind": "killswitch", "message": "중지"})
+    s.win.macro_thread.join(1.0)
+    QCoreApplication.processEvents()
+    assert s.mouse.presses == []
+    assert s.alerts == [s.win]
+
+
+def test_starting_with_past_time_alerts(schedule):
+    s = schedule(ahead=-60)
+    assert s.started is False
+    assert "이미 지났어요" in s.win.feedback_title_lbl.text()
+    assert s.alerts == [s.win]
+
+
+def test_corner_guidance_tells_when_it_works_for_schedule(schedule):
+    s = schedule()
+    when = f"{macro_app.SCHEDULE_CORNER_WINDOW_S}초 전부터"
+    assert f"화면 모서리로 커서 이동({when})" in s.win.panic_desc_lbl.text()
+    assert when in s.win.corner_failsafe_cb.caption
+    # 다른 방식은 실행하는 내내 켜져 있으므로 조건을 붙이지 않는다
+    s.win._run_mode = 0
+    s.win._refresh_panic_bar_text()
+    assert when not in s.win.panic_desc_lbl.text()
+    assert "화면 모서리로 커서 이동" in s.win.panic_desc_lbl.text()

@@ -100,6 +100,9 @@ MAX_RUNTIME_SECONDS = 60 * 60        # 최대 실행 시간 (1시간)
 MAX_TOTAL_CLICKS = 1_000_000         # 최대 총 클릭 횟수
 # 마우스 커서를 화면 네 모서리 안쪽(px 이내)으로 밀면 즉시 비상 정지한다.
 CORNER_FAILSAFE_MARGIN_PX = 2
+# 예약은 몇 시간씩 기다리기도 해서, 그사이 커서가 모서리에 스쳐도 취소하지 않는다. 클릭이 이만큼(초) 남았을 때부터
+# 모서리 비상 정지를 켠다. 남은 시간을 보고 커서를 모서리로 밀기에 넉넉하면서, 우연히 닿을 틈은 짧은 길이다.
+SCHEDULE_CORNER_WINDOW_S = 5
 # 고정 좌표 반복 클릭 중 커서가 직전 고정 좌표에서 이 거리(px) 이상 벗어나면 즉시 비상 정지한다.
 CURSOR_MOVE_FAILSAFE_PX = 25
 # 고정 좌표 없이 시작 버튼으로 반복 클릭을 켤 때 커서를 창 밖으로 옮길 여유 시간(초).
@@ -721,6 +724,7 @@ class SignalBridge(QObject):
     move_failsafe_triggered_signal = Signal(int, int, int, int)  # (cur_x, cur_y, anchor_x, anchor_y)
     worker_finished_signal = Signal(object)  # run_id (or None) -> restore GUI running state
     feedback_signal = Signal(str, str, str)  # level, title, body
+    schedule_missed_signal = Signal(object)  # run_id (or None) -> 예약이 클릭 없이 끝났음을 창 알림으로 알린다
     hotkey_start_signal = Signal(int)      # F9 from pynput thread (stop_seq) -> GUI thread (QueuedConnection)
     hotkey_stop_signal = Signal()          # F10 from pynput thread -> GUI thread (QueuedConnection)
 
@@ -1348,7 +1352,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         safety.setSpacing(4)
         safety.addWidget(plain_label("저절로 멈추기", "sectionTitle"))
         self.corner_failsafe_cb = ToggleSwitch(
-            "모서리 비상 정지", "실행 중 커서를 화면 네 모서리로 밀면 바로 멈춰요"
+            "모서리 비상 정지",
+            f"커서를 화면 모서리로 밀면 바로 멈춰요 (시간 지정은 {SCHEDULE_CORNER_WINDOW_S}초 전부터)",
         )
         self.corner_failsafe_cb.setChecked(True)
         safety.addWidget(self.corner_failsafe_cb)
@@ -1977,6 +1982,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.bridge.failsafe_triggered_signal.connect(self._on_failsafe_triggered, Qt.QueuedConnection)
         self.bridge.move_failsafe_triggered_signal.connect(self._on_move_failsafe_triggered, Qt.QueuedConnection)
         self.bridge.feedback_signal.connect(self._show_feedback)
+        self.bridge.schedule_missed_signal.connect(self._on_schedule_missed, Qt.QueuedConnection)
         self.bridge.hotkey_start_signal.connect(self._on_hotkey_start, Qt.QueuedConnection)
         self.bridge.hotkey_stop_signal.connect(self._on_hotkey_stop, Qt.QueuedConnection)
         self.bridge.click_done_signal.connect(lambda s: self._append_log(s, "success"))
@@ -2040,7 +2046,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if hotkey_ok:
             methods.append("F10 키")
         if corner_ok:
-            methods.append("화면 모서리로 커서 이동")
+            when = f"({SCHEDULE_CORNER_WINDOW_S}초 전부터)" if self._run_mode == 1 else ""
+            methods.append("화면 모서리로 커서 이동" + when)
         if move_ok:
             methods.append("커서 크게 움직이기")
 
@@ -2487,6 +2494,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             self._refresh_hero()
             if self._is_macro_running():
                 self._on_stop()
+                if self._run_mode == 1:
+                    self._alert_window()
             self.start_btn.setEnabled(False)
             msg = d.get("message") or "중요한 문제가 발견되어 이 버전은 사용이 중지되었습니다."
             manual_url = d.get("manual_url") or d.get("download_url") or ""
@@ -2632,6 +2641,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if (
             self._is_macro_running()
             and self.corner_failsafe_cb.isChecked()
+            and (self._run_mode != 1 or self._schedule_corner_armed(self._run_target_ts))
             and is_cursor_in_failsafe_corner(x, y, self._get_screen_geometries())
         ):
             self._on_failsafe_triggered(x, y)
@@ -2871,6 +2881,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                 self.hotkey_health_timer.start(1000)
 
     # ─── Failsafe check helpers (worker-thread safe) ───
+    @staticmethod
+    def _schedule_corner_armed(target_ts: float) -> bool:
+        """예약 클릭의 모서리 비상 정지를 켤 때인지. 기다리는 동안은 쉬고 클릭 직전부터 끝날 때까지 켠다."""
+        return target_ts - time.time() <= SCHEDULE_CORNER_WINDOW_S
+
     def _check_worker_failsafe(self, corner_failsafe: bool, screen_rects) -> bool:
         if not corner_failsafe or not screen_rects:
             return False
@@ -2922,6 +2937,20 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.countdown_ring.reset()
         self._set_running_ui(False)
         self._release_sleep()
+        if self._run_mode == 1:
+            self._alert_window()
+
+    def _on_schedule_missed(self, run_id=None):
+        if run_id is not None and run_id != self._run_seq:
+            return
+        self._alert_window()
+
+    def _alert_window(self):
+        """다른 창을 쓰고 있어도 알아채도록 작업 표시줄(macOS는 Dock) 아이콘을 창을 볼 때까지 깜빡인다.
+
+        자동으로 띄우면 쓰던 창의 입력을 빼앗으므로 창을 앞으로 가져오지는 않는다. 이유는 안내 묶음에 남아 있다.
+        """
+        QApplication.alert(self, 0)
 
     def _on_move_failsafe_triggered(self, cx: int, cy: int, ax: int, ay: int):
         if self._failsafe_handled:
@@ -3252,6 +3281,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     "예약 시각이 이미 지났어요",
                     "현재 로컬 시각보다 미래의 날짜와 시각을 선택한 뒤 다시 시작해 주세요.",
                 )
+                self._alert_window()  # 다른 창을 보며 F9 로 시작했을 수 있다
                 return False
             worker = threading.Thread(
                 target=self._worker_scheduled,
@@ -3380,6 +3410,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             self._safe_emit(self.bridge.worker_finished_signal, run_id)
 
     def _worker_scheduled(self, target_ts, click_type, tx, ty, corner_failsafe=False, screen_rects=(), *, run_id=None):
+        clicked = False
         try:
             dt_str = datetime.fromtimestamp(target_ts).strftime("%H:%M:%S.%f")[:-3]
             logging.info(f'예약 클릭 시작: {dt_str}')
@@ -3388,7 +3419,10 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             clock_offset = time.time() - _steady_now()
             pre_positioned = False
             while True:
-                if self.macro_stop.is_set() or self._check_worker_failsafe(corner_failsafe, screen_rects):
+                if self.macro_stop.is_set() or (
+                    self._schedule_corner_armed(target_ts)
+                    and self._check_worker_failsafe(corner_failsafe, screen_rects)
+                ):
                     logging.info('예약 클릭 사용자 중단')
                     return
                 now = time.time()
@@ -3437,6 +3471,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             if outcome != "clicked":
                 self._report_click_blocked(outcome)
                 return
+            clicked = True
             logging.info('예약 시각 도달 - 클릭 실행')
             actual = datetime.now().strftime("%H:%M:%S.%f")[:-3]
             self._safe_emit(self.bridge.status_signal, "완료")
@@ -3451,9 +3486,18 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             logging.error(f'예약 클릭 에러: {e}', exc_info=True)
             self._safe_emit(self.bridge.log_signal, f"[ERROR] {e}", "error")
             self._safe_emit(self.bridge.status_signal, "오류 발생")
+            self._safe_emit(
+                self.bridge.feedback_signal,
+                "error",
+                "예약 클릭 중 오류가 났어요",
+                "예약한 클릭을 끝내지 못했어요. 기록에서 오류 내용을 확인한 뒤 다시 시작해 주세요.",
+            )
         finally:
             if not self._release_held_buttons():
                 self._report_held_buttons()
+            # 정지 요청(F10·단추·종료)이면 사용자가 이미 안다. 모서리 정지는 _on_failsafe_triggered 가 알린다.
+            if not clicked and not self.macro_stop.is_set():
+                self._safe_emit(self.bridge.schedule_missed_signal, run_id)
             # SetThreadExecutionState는 호출 스레드 기준이므로 GUI 스레드에서 해제 요청.
             self._safe_emit(self.bridge.release_sleep_signal, run_id)
             self._safe_emit(self.bridge.worker_finished_signal, run_id)
