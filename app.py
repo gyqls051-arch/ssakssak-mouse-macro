@@ -1460,8 +1460,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.live_clock_label = plain_label(name="clockBox")
         col.addWidget(self.live_clock_label)
         col.addWidget(plain_label(
-            "정해 둔 시각에 정확히 한 번 클릭해요. 이 PC의 시계가 기준이라 사이트 시각과 다를 수 있으니 "
-            "시계를 먼저 맞춰 주세요.", "paneDesc", wrap=True
+            "정해 둔 시각에 정확히 한 번 클릭해요. 정시에 열리는 신청·등록 페이지에 좋아요. "
+            "이 PC의 시계가 기준이라 사이트 시각과 다를 수 있으니 시계를 먼저 맞춰 주세요.", "paneDesc", wrap=True
         ))
         return pane
 
