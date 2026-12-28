@@ -9,7 +9,7 @@ from PySide6.QtGui import QInputMethodEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from tools.phase2_input_test_window import InputTestWindow
+from tools.phase2_input_test_window import InputStateMonitor, InputTestWindow
 
 
 def read_jsonl(path):
@@ -143,3 +143,9 @@ def test_phase2_harness_is_receive_only_and_has_no_global_hook_dependency():
     assert "mouse.Controller" not in source
     assert "keyboard.Listener" not in source
     assert "SetWindowsHook" not in source
+
+
+def test_phase2_state_monitor_uses_windows_function_key_codes():
+    codes = {name: vk for vk, name in InputStateMonitor.WATCHED_KEYS}
+    # Windows 가상 키 번호: F1 = 0x70
+    assert {name: codes[name] - 0x6F for name in ("F8", "F9", "F10")} == {"F8": 8, "F9": 9, "F10": 10}
