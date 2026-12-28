@@ -656,8 +656,10 @@ def load_macro_settings(path: str | os.PathLike[str]) -> tuple[dict, bool]:
         return default_macro_settings(), True
 
 
-def save_macro_settings(path: str | os.PathLike[str], data: dict) -> dict:
-    """설정을 임시 파일 + os.replace로 원자적 저장한다."""
+def save_macro_settings(path: str | os.PathLike[str], data: dict, *, keep_previous: bool = False) -> dict:
+    """설정을 임시 파일 + os.replace로 원자적 저장한다.
+
+    keep_previous면 읽지 못한 기존 파일을 덮어쓰지 않고 .bak으로 옮겨 둔다. 옮기지 못하면 저장하지 않는다."""
     normalized = normalize_macro_settings(data)
     target = Path(path)
     _check_plain_settings_path(target)
@@ -677,6 +679,11 @@ def save_macro_settings(path: str | os.PathLike[str], data: dict) -> dict:
             f.flush()
             os.fsync(f.fileno())
         _check_plain_settings_path(target)
+        if keep_previous:
+            try:
+                os.replace(target, target.with_name(target.name + ".bak"))
+            except FileNotFoundError:
+                pass
         os.replace(tmp_name, target)
     except BaseException:
         if f is None:
@@ -932,6 +939,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._update_prefs_path = self._config_path / "update_prefs.json"
         self._update_prefs = load_alert_prefs(self._update_prefs_path)
         self._loading_settings = False
+        self._keep_unread_settings = False  # 읽지 못한 설정 파일은 다음 저장 때 .bak으로 남긴다
         self._settings_save_failure_reported = False
         self._saved_window_geometry: dict | None = None
 
@@ -1762,6 +1770,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
 
     def _load_and_apply_settings(self):
         settings, recovered = load_macro_settings(self._settings_path)
+        self._keep_unread_settings = recovered
         self._loading_settings = True
         offscreen_coord: tuple[int, int] | None = None
         try:
@@ -1807,11 +1816,11 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             self._loading_settings = False
 
         if recovered:
-            self._append_log("[설정] 설정 파일이 손상되어 기본값으로 복구했어요.", "warning")
+            self._append_log("[설정] 설정 파일을 읽지 못해 기본값으로 복구했어요. 원래 파일은 settings.json.bak으로 남겨요.", "warning")
             self._show_feedback(
                 "warning",
                 "설정 파일을 기본값으로 복구했어요",
-                "저장된 설정 파일을 읽을 수 없어 안전한 기본값으로 시작했어요.",
+                "저장된 설정 파일을 읽을 수 없어 안전한 기본값으로 시작했어요. 원래 파일은 settings.json.bak으로 남겨요.",
             )
         elif offscreen_coord is not None:
             ox, oy = offscreen_coord
@@ -1853,7 +1862,9 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             saved = save_macro_settings(
                 self._settings_path,
                 self._collect_settings_dict(include_geometry=include_geometry),
+                keep_previous=self._keep_unread_settings,
             )
+            self._keep_unread_settings = False
             self._settings_save_failure_reported = False
             if saved.get("window_geometry"):
                 self._saved_window_geometry = saved["window_geometry"]
@@ -2362,7 +2373,12 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         if self._loading_settings:
             return False
         try:
-            save_macro_settings(self._settings_path, self._collect_settings_dict(include_geometry=True))
+            save_macro_settings(
+                self._settings_path,
+                self._collect_settings_dict(include_geometry=True),
+                keep_previous=self._keep_unread_settings,
+            )
+            self._keep_unread_settings = False
         except OSError as exc:
             logging.warning(f"업데이트 전 설정 저장 실패: {exc}")
             return False

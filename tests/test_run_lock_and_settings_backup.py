@@ -87,3 +87,19 @@ def test_run_cut_by_the_time_limit_is_not_reported_as_done(make_window, monkeypa
     assert len(win.mouse.clicks) == 5
     assert "완료" not in win.status_badge.text() and "5 / 100회" in win.status_badge.text()
     assert "100회 중 5회만" in win.log_box.toPlainText()
+
+
+def test_unreadable_settings_are_kept_as_bak_before_defaults_are_saved(make_window, isolated_config_dir, monkeypatch):
+    target = isolated_config_dir / "settings.json"
+    macro_app.save_macro_settings(target, {"interval_val": 321})
+    original = target.read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(macro_app.os, "fstat", lambda _fd: (_ for _ in ()).throw(PermissionError("locked")))
+        win = make_window(config_dir=isolated_config_dir)
+    backup = isolated_config_dir / "settings.json.bak"
+
+    win._save_current_settings()
+    assert backup.read_bytes() == original
+    assert macro_app.load_macro_settings(target)[1] is False
+    win._save_current_settings()  # 다음 저장이 백업을 덮어쓰지 않는다
+    assert backup.read_bytes() == original
