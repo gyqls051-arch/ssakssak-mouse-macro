@@ -1427,7 +1427,8 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.live_clock_label = plain_label(name="clockBox")
         col.addWidget(self.live_clock_label)
         col.addWidget(plain_label(
-            "정해 둔 시각에 정확히 한 번 클릭해요. 정시에 열리는 신청·등록 페이지에 좋아요.", "paneDesc", wrap=True
+            "정해 둔 시각에 정확히 한 번 클릭해요. 이 PC의 시계가 기준이라 사이트 시각과 다를 수 있으니 "
+            "시계를 먼저 맞춰 주세요.", "paneDesc", wrap=True
         ))
         return pane
 
@@ -1450,7 +1451,7 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self.radio_infinite.toggled.connect(lambda c: self.click_count.setEnabled(not c))
         col.addLayout(self._field_row("클릭 횟수", self.radio_infinite, self.radio_finite, self.click_count, spacing=6))
         col.addWidget(plain_label(
-            f"간격은 {MIN_INTERVAL_MS}ms부터. 무한 반복도 {MAX_RUNTIME_SECONDS // 60}분이나 "
+            f"간격은 {MIN_INTERVAL_MS}ms부터. 횟수와 상관없이 {MAX_RUNTIME_SECONDS // 60}분이나 "
             f"{MAX_TOTAL_CLICKS:,}회에서 멈춰요.", "paneDesc", wrap=True
         ))
         return pane
@@ -3344,6 +3345,18 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._run_started_ts = time.time()
         self._run_target_ts = target_ts if tab_idx == 1 else 0.0
         self._set_running_ui(True)
+        if tab_idx == 2 and max_clicks != -1 and (max_clicks - 1) * interval_ms >= MAX_RUNTIME_SECONDS * 1000:
+            limit_min = MAX_RUNTIME_SECONDS // 60
+            reachable = -(-MAX_RUNTIME_SECONDS * 1000 // interval_ms)
+            self._append_log(
+                f"[알림] 최대 실행시간이 {limit_min}분이라 {max_clicks}회 중 약 {reachable}회에서 멈춰요.", "warning"
+            )
+            self._show_feedback(
+                "warning",
+                f"{limit_min}분이 지나면 횟수를 다 채우지 못하고 멈춰요",
+                f"지금 간격으로는 {max_clicks:,}회 중 약 {reachable:,}회까지만 클릭해요. "
+                "다 채우려면 간격이나 횟수를 줄여 주세요.",
+            )
         self.macro_thread.start()
 
         # Windows / macOS 절전 모드 방지
@@ -3628,6 +3641,25 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
                     return
                 if _steady_now() - run_start >= MAX_RUNTIME_SECONDS:
                     logging.warning(f'반복 클릭 최대 실행시간 도달: {clicks}회')
+                    if max_clicks != -1:
+                        # 정한 횟수를 못 채웠으므로 완료라고 하지 않는다.
+                        self._safe_emit(
+                            self.bridge.status_signal, f"시간 상한으로 정지 ({clicks:,} / {max_clicks:,}회)"
+                        )
+                        self._safe_emit(
+                            self.bridge.log_signal,
+                            f"[정지] 최대 실행시간({MAX_RUNTIME_SECONDS // 60}분)에 도달해 "
+                            f"{max_clicks}회 중 {clicks}회만 클릭하고 멈췄어요.",
+                            "warning",
+                        )
+                        self._safe_emit(
+                            self.bridge.feedback_signal,
+                            "warning",
+                            "정한 횟수를 채우지 못하고 멈췄어요",
+                            f"최대 실행시간({MAX_RUNTIME_SECONDS // 60}분)이 지나 "
+                            f"{max_clicks:,}회 중 {clicks:,}회만 클릭했어요.",
+                        )
+                        return
                     self._safe_emit(self.bridge.status_signal, "완료")
                     self._safe_emit(
                         self.bridge.log_signal,

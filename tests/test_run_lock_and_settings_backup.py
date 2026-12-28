@@ -51,3 +51,39 @@ def test_f9_during_a_run_does_not_restart_it(make_window, monkeypatch, qapp):
     _press(win, qapp, keyboard.Key.f10)
     _press(win, qapp, keyboard.Key.f9)
     assert win.macro_thread is not first and win._is_macro_running()
+
+
+def _interval_run(win, monkeypatch, count):
+    monkeypatch.setattr(win, "_worker_interval", lambda *a, **k: None)
+    win.tabs.setCurrentIndex(2)
+    win.interval_unit.setCurrentIndex(1)
+    win.interval_val.setValue(60)
+    win.radio_infinite.setChecked(False)
+    win.radio_finite.setChecked(True)
+    win.click_count.setValue(count)
+    assert win._on_start() is True
+
+
+@pytest.mark.parametrize("count, warned", [(60, False), (61, True), (100, True)])
+def test_start_warns_when_the_count_cannot_fit_in_the_time_limit(make_window, monkeypatch, count, warned):
+    win = make_window()
+    _interval_run(win, monkeypatch, count)
+    assert ("약 60회에서 멈춰요" in win.log_box.toPlainText()) is warned
+    assert win.feedback_banner.isHidden() is not warned
+
+
+def test_run_cut_by_the_time_limit_is_not_reported_as_done(make_window, monkeypatch, qapp):
+    win = make_window()
+    now = [1000.0]
+    monkeypatch.setattr(macro_app, "_steady_now", lambda: now[0])
+    monkeypatch.setattr(macro_app.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(win.macro_stop, "wait", lambda t=None: now.__setitem__(0, now[0] + (t or 0)))
+    monkeypatch.setattr(macro_app, "MAX_RUNTIME_SECONDS", 5)
+    win.macro_stop.clear()
+
+    win._worker_interval(1000, 100, "왼쪽 클릭", None, None)
+    qapp.processEvents()
+
+    assert len(win.mouse.clicks) == 5
+    assert "완료" not in win.status_badge.text() and "5 / 100회" in win.status_badge.text()
+    assert "100회 중 5회만" in win.log_box.toPlainText()
