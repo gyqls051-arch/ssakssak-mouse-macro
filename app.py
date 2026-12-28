@@ -3301,6 +3301,18 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
             )
             return False
 
+        if tx is not None and not is_point_in_geometries(tx, ty, screen_rects):
+            # 그대로 시작하면 예약을 다 기다린 뒤에야 누르지 못했다고 알리게 된다.
+            self._append_log(f"[ERROR] 고정 좌표({tx}, {ty})가 현재 모니터 범위 밖이에요. F8로 다시 지정해 주세요.", "error")
+            self._show_feedback(
+                "error",
+                "고정 좌표가 현재 화면 밖이에요",
+                "좌표를 고정한 모니터가 빠졌거나 배치가 바뀌었어요. 모니터를 다시 연결하거나 F8 키로 좌표를 다시 고정해 주세요.",
+            )
+            if self.tabs.currentIndex() == 1:
+                self._alert_window()  # 다른 창을 보며 F9 로 시작했을 수 있다
+            return False
+
         if corner_failsafe and tx is not None and ty is not None:
             if is_cursor_in_failsafe_corner(tx, ty, screen_rects):
                 self._append_log(

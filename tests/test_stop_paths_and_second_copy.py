@@ -64,3 +64,25 @@ def test_fixed_repeat_keeps_the_move_setting_while_f10_works(make_window, monkey
         assert not _push_cursor(win, 0.4)
     finally:
         win._request_stop()
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_start_is_refused_when_the_fixed_point_is_on_a_removed_monitor(make_window, monkeypatch, mode):
+    win = make_window()
+    screens = [(-1920, 0, 1920, 1080), (0, 0, 1920, 1080)]
+    monkeypatch.setattr(win, "_get_screen_geometries", lambda: list(screens))
+    alerts = []
+    monkeypatch.setattr(win, "_alert_window", lambda: alerts.append(1))
+    win._on_coord_locked(-900, 400)
+    win.tabs.setCurrentIndex(mode)
+    win.interval_unit.setCurrentIndex(1)
+    win.interval_val.setValue(60)
+    assert win._on_start() is True  # 왼쪽(음수 좌표) 모니터가 있을 때는 시작한다
+    win._on_stop()
+    win.macro_thread.join(timeout=1.0)
+
+    del screens[0]
+    assert win._on_start() is False
+    assert "화면 밖" in win.feedback_title_lbl.text()
+    assert len(alerts) == (1 if mode == 1 else 0)
+    assert win.locked_coords == (-900, 400)  # 모니터를 다시 꽂으면 그대로 쓸 수 있다
