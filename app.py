@@ -3418,25 +3418,28 @@ class MacroWindow(KeyboardFocusMixin, QMainWindow):
         self._run_started_ts = time.time()
         self._run_target_ts = target_ts if tab_idx == 1 else 0.0
         self._set_running_ui(True)
+        notices = []
         if tab_idx == 2 and tx is not None and not stop_on_move and self._hotkeys_down():
             self._append_log("[알림] F10을 쓸 수 없어 이번 실행은 커서를 크게 움직이면 멈춰요.", "warning")
-            self._show_feedback(
-                "warning",
+            notices.append((
                 "이번 실행은 커서를 크게 움직이면 멈춰요",
                 "단축키 F10을 쓸 수 없고 커서가 고정 좌표로 계속 돌아가서, 멈출 수 있도록 커서 이동 정지를 켰어요.",
-            )
+            ))
         if tab_idx == 2 and max_clicks != -1 and (max_clicks - 1) * interval_ms >= MAX_RUNTIME_SECONDS * 1000:
             limit_min = MAX_RUNTIME_SECONDS // 60
             reachable = -(-MAX_RUNTIME_SECONDS * 1000 // interval_ms)
             self._append_log(
                 f"[알림] 최대 실행시간이 {limit_min}분이라 {max_clicks}회 중 약 {reachable}회에서 멈춰요.", "warning"
             )
-            self._show_feedback(
-                "warning",
+            notices.append((
                 f"{limit_min}분이 지나면 횟수를 다 채우지 못하고 멈춰요",
                 f"지금 간격으로는 {max_clicks:,}회 중 약 {reachable:,}회까지만 클릭해요. "
                 "다 채우려면 간격이나 횟수를 줄여 주세요.",
-            )
+            ))
+        if notices:
+            # 안내 칸은 하나뿐이라 따로 띄우면 뒤의 것이 멈추는 방법을 덮는다.
+            title, body = notices[0]
+            self._show_feedback("warning", title, "\n".join([body, *(f"{t}. {b}" for t, b in notices[1:])]))
         self.macro_thread.start()
 
         # Windows / macOS 절전 모드 방지
